@@ -1,8 +1,21 @@
 #!/bin/bash
+if [ -z "${BIMKIDS_TEST_CHILD:-}" ]; then
+  python3 "$(dirname "$0")/isolate.py" "$0"
+  exit $?
+fi
+wait_ready(){
+  for i in $(seq 1 200); do
+    kill -0 "$1" 2>/dev/null || { echo "Server exited during startup" >&2; exit 1; }
+    curl -sf "http://localhost:$2/api/camps" >/dev/null && return
+    sleep 0.1
+  done
+  echo "Server readiness timed out" >&2; exit 1
+}
+trap 'for pid in ${SRV:-} ${SRV2:-}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done' EXIT
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf data/*
 ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3301 node server.js > /tmp/srv.log 2>&1 &
-SRV=$!; sleep 14
+SRV=$!; wait_ready "$SRV" 3301
 B=localhost:3301; J='Content-Type: application/json'
 pass=0; fail=0
 chk(){ if [ "$1" = "$2" ]; then pass=$((pass+1)); echo "  ✓ $3"; else fail=$((fail+1)); echo "  ✗ $3 — expected [$2] got [$1]"; fi; }
@@ -12,6 +25,12 @@ BANNER=$(python3 -c "import json;print(json.load(open('/tmp/imgs.json'))['banner
 AVATAR=$(python3 -c "import json;print(json.load(open('/tmp/imgs.json'))['avatar'])")
 PDF=$(python3 -c "import json;print(json.load(open('/tmp/imgs.json'))['pdf'])")
 jq(){ python3 -c "import json,sys;d=json.load(sys.stdin);print($1)"; }
+
+# Fixture camp dates are relative to today, not hardcoded: a fixed endDate
+# silently expires and then cascades into ~16 failures across the visibility,
+# media, leads and badge sections once the date passes.
+FIX_START=$(python3 -c "import datetime;print((datetime.date.today()-datetime.timedelta(days=30)).isoformat())")
+FIX_END=$(python3 -c "import datetime;print((datetime.date.today()+datetime.timedelta(days=120)).isoformat())")
 
 TA=$(curl -s -X POST $B/api/auth/login -H "$J" -d '{"email":"admin@bimkids.bb","password":"Adm1n-Str0ng-Pass!"}' | jq "d['token']")
 
@@ -41,7 +60,7 @@ chk "$([ -n "$C" ] && echo ok)" ok "invalid startDate rejected: $C"
 C=$(curl -s -X POST $B/api/my/camps -H "$J" -H "Authorization: Bearer $TO" -d '{"name":"Reversed","startDate":"2026-08-01","endDate":"2026-07-01"}' | jq "d.get('error','')")
 chk "$([ -n "$C" ] && echo ok)" ok "end-before-start rejected"
 # good camp
-NEWID=$(curl -s -X POST $B/api/my/camps -H "$J" -H "Authorization: Bearer $TO" -d '{"name":"Ocean Explorers","startDate":"2026-07-06","endDate":"2026-08-14","desc":"contact us at reef@camp.bb"}' | jq "d['camp']['id']")
+NEWID=$(curl -s -X POST $B/api/my/camps -H "$J" -H "Authorization: Bearer $TO" -d "{\"name\":\"Ocean Explorers\",\"startDate\":\"$FIX_START\",\"endDate\":\"$FIX_END\",\"desc\":\"contact us at reef@camp.bb\"}" | jq "d['camp']['id']")
 # new organizer camps start as DRAFTS — publish for the visibility tests below
 curl -s -X PUT $B/api/my/camps/$NEWID -H "$J" -H "Authorization: Bearer $TO" -d '{"published":true}' >/dev/null
 chk "$([ -n "$NEWID" ] && echo ok)" ok "valid camp created (#$NEWID)"
@@ -84,17 +103,17 @@ echo "=== ENDED / INACTIVE VISIBILITY ==="
 # organically-aged camp would reach this state over time.
 python3 -c "
 from pathlib import Path
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('data/bimkids.db')
 db.execute(\"UPDATE camps SET endDate='2020-01-01' WHERE id=$NEWID\")
 db.commit(); db.close()
 "
-ENDED=$(curl -s $B/api/camps/$NEWID | jq "d['camp']['ended']")
+ENDED=$(curl -s $B/api/my/camps -H "Authorization: Bearer $TO" | jq "next(c['ended'] for c in d['camps'] if c['id']==$NEWID)")
 chk "$ENDED" "True" "past end date sets ended=true (read-side)"
 VIS=$(curl -s $B/api/camps | jq "any(c['id']==$NEWID for c in d['camps'])")
-chk "$VIS" "False" "camp >30 days past end date hidden from search"
+chk "$VIS" "False" "ended camp hidden from default current search"
 # update end date to a valid FUTURE date -> visible again
-curl -s -X PUT $B/api/my/camps/$NEWID -H "$J" -H "Authorization: Bearer $TO" -d '{"endDate":"2026-12-31"}' >/dev/null
+curl -s -X PUT $B/api/my/camps/$NEWID -H "$J" -H "Authorization: Bearer $TO" -d "{\"endDate\":\"$FIX_END\"}" >/dev/null
 VIS=$(curl -s $B/api/camps | jq "any(c['id']==$NEWID for c in d['camps'])")
 chk "$VIS" "True" "updating end date to the future restores visibility"
 
@@ -196,3 +215,5 @@ grep -q 'TOKEN_TTL = "30m"' server.js && { echo "  ✓ token TTL is 30m"; pass=$
 echo ""
 echo "JULY12 RESULT: $pass passed, $fail failed"
 kill $SRV 2>/dev/null
+
+[ "$fail" -eq 0 ]

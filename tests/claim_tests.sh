@@ -1,8 +1,21 @@
 #!/bin/bash
+if [ -z "${BIMKIDS_TEST_CHILD:-}" ]; then
+  python3 "$(dirname "$0")/isolate.py" "$0"
+  exit $?
+fi
+wait_ready(){
+  for i in $(seq 1 200); do
+    kill -0 "$1" 2>/dev/null || { echo "Server exited during startup" >&2; exit 1; }
+    curl -sf "http://localhost:$2/api/camps" >/dev/null && return
+    sleep 0.1
+  done
+  echo "Server readiness timed out" >&2; exit 1
+}
+trap 'for pid in ${SRV:-} ${SRV2:-}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done' EXIT
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf data/*
 ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3325 node server.js > /tmp/server.log 2>&1 &
-SRV=$!; sleep 14
+SRV=$!; wait_ready "$SRV" 3325
 B=localhost:3325; J='Content-Type: application/json'
 pass=0; fail=0
 chk(){ if [ "$1" = "$2" ]; then pass=$((pass+1)); echo "  ✓ $3"; else fail=$((fail+1)); echo "  ✗ $3 (expected [$2] got [$1])"; fi; }
@@ -90,3 +103,5 @@ chk "$C" 403 "non-admin (Noah) cannot approve claims"
 echo ""
 echo "CLAIM RESULT: $pass passed, $fail failed"
 kill $SRV 2>/dev/null
+
+[ "$fail" -eq 0 ]

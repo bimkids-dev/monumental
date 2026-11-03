@@ -1,8 +1,21 @@
 #!/bin/bash
+if [ -z "${BIMKIDS_TEST_CHILD:-}" ]; then
+  python3 "$(dirname "$0")/isolate.py" "$0"
+  exit $?
+fi
+wait_ready(){
+  for i in $(seq 1 200); do
+    kill -0 "$1" 2>/dev/null || { echo "Server exited during startup" >&2; exit 1; }
+    curl -sf "http://localhost:$2/api/camps" >/dev/null && return
+    sleep 0.1
+  done
+  echo "Server readiness timed out" >&2; exit 1
+}
+trap 'for pid in ${SRV:-} ${SRV2:-}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done' EXIT
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf /tmp/rv && mkdir -p /tmp/rv
 DATA_DIR=/tmp/rv ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3380 APP_URL=https://bimkids.net node server.js > /tmp/rv.log 2>&1 &
-SRV=$!; sleep 14
+SRV=$!; sleep 5.5
 B=localhost:3380; J='Content-Type: application/json'
 pass=0; fail=0
 jq(){ python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null; }
@@ -147,3 +160,5 @@ chk "$(curl -s $B/api/camps/$CID3/reviews|jq "d['count']")" 1 "review count is s
 echo ""
 echo "REVIEWS RESULT: $pass passed, $fail failed"
 kill $SRV 2>/dev/null
+
+[ "$fail" -eq 0 ]

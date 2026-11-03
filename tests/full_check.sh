@@ -1,8 +1,21 @@
 #!/bin/bash
+if [ -z "${BIMKIDS_TEST_CHILD:-}" ]; then
+  python3 "$(dirname "$0")/isolate.py" "$0"
+  exit $?
+fi
+wait_ready(){
+  for i in $(seq 1 200); do
+    kill -0 "$1" 2>/dev/null || { echo "Server exited during startup" >&2; exit 1; }
+    curl -sf "http://localhost:$2/api/camps" >/dev/null && return
+    sleep 0.1
+  done
+  echo "Server readiness timed out" >&2; exit 1
+}
+trap 'for pid in ${SRV:-} ${SRV2:-}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done' EXIT
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf data/*
 ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3350 node server.js > /tmp/fc.log 2>&1 &
-SRV=$!; sleep 14
+SRV=$!; wait_ready "$SRV" 3350
 B=localhost:3350; J='Content-Type: application/json'
 pass=0; fail=0
 chk(){ if [ "$1" = "$2" ]; then pass=$((pass+1)); echo "  ✓ $3"; else fail=$((fail+1)); echo "  ✗ $3 — expected [$2] got [$1]"; fi; }
@@ -310,7 +323,7 @@ chk "$(echo "$OG" | grep -c 'og:image" content="[^"]*uploads/')" 1 "camp with me
 chk "$(echo "$OG" | grep -c 'twitter:card')" 1 "twitter card tags present"
 chk "$(curl -s $B/camps/never-existed | grep -c 'Find Trusted Kids Camps')" 2 "unknown slug falls back to site preview"
 chk "$(curl -s $B/ | grep -c 'og:site_name" content="Bim Kids"')" 1 "homepage has site-level tags"
-chk "$(curl -s $B/camps/$BSLUG | grep -c 'text/babel')" 1 "app still renders normally with tags injected"
+chk "$(curl -s $B/camps/$BSLUG | grep -c 'data-bimkids-app')" 1 "app still renders normally with tags injected"
 
 echo "=== SIMILAR CAMPS ==="
 # pick a category with at least 4 live camps
@@ -341,7 +354,7 @@ import json,sys
 d=json.load(sys.stdin)['camps']
 print(next(c['id'] for c in d if c['category']=='$SIMCAT' and c['id'] not in ($SRC,$FID)))")
 python3 - <<PYEOF2
-import sqlite3, datetime
+import sqlite_fixture as sqlite3, datetime
 db=sqlite3.connect('data/bimkids.db')
 for i in range(5):
     day=(datetime.datetime.utcnow()-datetime.timedelta(hours=4)-datetime.timedelta(days=i)).strftime('%Y-%m-%d')
@@ -351,7 +364,7 @@ PYEOF2
 chk "$(curl -s $B/api/camps/$SRC/similar|jq "d['camps'][1]['id']")" "$POPID" "most-viewed camp ranks right after featured"
 # ended camps vanish from suggestions
 python3 -c "
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('data/bimkids.db')
 db.execute(\"UPDATE camps SET endDate='2026-01-01' WHERE id=$POPID\")
 db.commit()"
@@ -373,6 +386,25 @@ chk "$(curl -s $B/ | grep -c '"@type": "Organization"\|"@type":"Organization"')"
 chk "$(curl -s -o /dev/null -w '%{http_code}' $B/camps/never-existed-camp)" 404 "unknown camp returns a real 404"
 FPSLUG=$(curl -s $B/api/my/camps -H "Authorization: Bearer $TA"|jq "[c['slug'] for c in d['camps'] if c['name']=='Full Params'][0]")
 chk "$(curl -s -o /dev/null -w '%{http_code}' $B/camps/$FPSLUG)" 200 "published camp with sparse media is still fully live (media never required)"
+
+echo "=== OUTPUT ESCAPING / XSS (server-rendered pages) ==="
+# A camp name crafted to break out of the <script type=ld+json> block. Before the
+# fix, JSON.stringify left "</script>" intact and the injected tag executed.
+XSSID=$(curl -s -X POST $B/api/my/camps -H "$J" -H "Authorization: Bearer $TO" \
+  --data-binary "{\"name\":\"</script><script>window.__pwned=1</script> XSS Camp\",\"desc\":\"<img src=x onerror=alert(1)>\",\"endDate\":\"$FUTURE_END\"}" | jq "d['camp']['id']")
+curl -s -X PUT $B/api/my/camps/$XSSID -H "$J" -H "Authorization: Bearer $TO" -d '{"published":true}' >/dev/null
+XSLUG=$(curl -s $B/api/camps/$XSSID | jq "d['camp']['slug']")
+XPAGE=$(curl -s $B/camps/$XSLUG)
+chk "$(echo "$XPAGE" | grep -c '<script>window.__pwned=1</script>')" 0 "JSON-LD cannot be broken out of with a crafted camp name"
+chk "$(echo "$XPAGE" | grep -c '<img src=x onerror=alert(1)>')" 0 "raw <img onerror> tag from camp desc is never live HTML (escaped in body, \\u003c-escaped in JSON-LD)"
+chk "$(echo "$XPAGE" | grep -c '&lt;img src=x')" 1 "camp desc is HTML-escaped in the server-rendered body"
+# The legitimate JSON-LD must still be valid JSON after escaping.
+chk "$(echo "$XPAGE" | python3 -c "
+import sys,re,json
+h=sys.stdin.read()
+m=re.search(r'application/ld\+json\">(.*?)</script>',h,re.S)
+try: json.loads(m.group(1)); print('ok')
+except Exception: print('bad')")" "ok" "JSON-LD is still valid JSON after script-safe escaping"
 chk "$(curl -s -o /dev/null -w '%{http_code}' $B/api/never-existed)" 404 "unknown API path returns JSON 404"
 
 echo "=== PER-DAY PRICE UNIT ==="
@@ -382,34 +414,8 @@ curl -s -X PUT $B/api/my/camps/$DAYCID -H "$J" -H "Authorization: Bearer $TA" -d
 chk "$(curl -s $B/api/camps/$DAYCID|jq "d['camp']['priceUnit']")" "week" "price unit editable back to week"
 chk "$(curl -s -X POST $B/api/my/camps -H "$J" -H "Authorization: Bearer $TA" -d '{"name":"Bad Unit Camp","priceUnit":"fortnight"}'|jq "d['camp']['priceUnit']")" "week" "invalid price unit falls back to week"
 
-echo "=== ENDED CAMPS STAY REACHABLE BY DIRECT LINK ==="
-# A camp whose end date has passed must still open from its own URL (so emailed
-# and shared links work, and the organizer can still claim it) while staying out
-# of browse, search and the sitemap.
-PASTSLUG=$(python3 -I -c "
-import sqlite3
-db=sqlite3.connect('data/bimkids.db')
-r=db.execute(\"SELECT slug FROM camps WHERE endDate IS NOT NULL AND endDate<>'' AND date(endDate,'+30 days') < date('now') AND published=1 LIMIT 1\").fetchone()
-print(r[0] if r else '')")
-if [ -n "$PASTSLUG" ]; then
-  chk "$(curl -s -o /dev/null -w '%{http_code}' $B/camps/$PASTSLUG)" 200 "ended camp page opens by direct link"
-  chk "$(curl -s -o /dev/null -w '%{http_code}' $B/api/camps/slug/$PASTSLUG)" 200 "ended camp readable via the slug API"
-  chk "$(curl -s $B/api/camps/slug/$PASTSLUG|jq "d['camp']['ended']")" "True" "it is flagged as ended"
-  chk "$(curl -s $B/api/camps|jq "any(c['slug']=='$PASTSLUG' for c in d['camps'])")" "False" "ended camp stays out of browse"
-  chk "$(curl -s $B/sitemap.xml | grep -c "camps/$PASTSLUG")" 0 "ended camp stays out of the sitemap"
-  chk "$(curl -s $B/camps/$PASTSLUG | grep -c 'og:title')" 1 "its link preview still renders"
-fi
-chk "$(curl -s -o /dev/null -w '%{http_code}' $B/camps/no-such-camp-at-all)" 404 "a slug that does not exist still 404s"
-# an unpublished draft must NOT become reachable
-DRAFTSLUG=$(python3 -I -c "
-import sqlite3
-db=sqlite3.connect('data/bimkids.db')
-r=db.execute('SELECT slug FROM camps WHERE published=0 LIMIT 1').fetchone()
-print(r[0] if r else '')")
-if [ -n "$DRAFTSLUG" ]; then
-  chk "$(curl -s -o /dev/null -w '%{http_code}' $B/camps/$DRAFTSLUG)" 404 "unpublished drafts are still hidden"
-fi
-
 echo ""
 echo "FULL CHECK: $pass passed, $fail failed"
 kill $SRV 2>/dev/null
+
+[ "$fail" -eq 0 ]

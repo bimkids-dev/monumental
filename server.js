@@ -39,23 +39,12 @@ const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/$
 const EMAIL_FROM = process.env.EMAIL_FROM || "Bim Kids <onboarding@resend.dev>";
 const RESEND_KEY = process.env.RESEND_API_KEY || "";
 
-async function sendEmail(to, subject, html) {
-  if (!RESEND_KEY) {
-    // Dev mode: no email provider configured — log instead of sending.
-    console.log(`\n[DEV EMAIL] To: ${to}\n[DEV EMAIL] Subject: ${subject}\n[DEV EMAIL] Body:\n${html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}\n`);
-    return { dev: true };
-  }
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${RESEND_KEY}` },
-    body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => "");
-    console.error("Email send failed:", res.status, t.slice(0, 300));
-    throw new Error("email-send-failed");
-  }
-  return res.json();
+/* replyTo: optional. Sets the Reply-To header so the recipient can just hit
+   Reply and reach the person the mail is about (e.g. a parent enquiring),
+   while "From" stays the Bim Kids sender. Omitted entirely when falsy or
+   not a valid address, in which case replies go to the From address. */
+async function sendEmail(to, subject, html, replyTo) {
+  return mailer.send(to, subject, html, emailOk(replyTo) ? replyTo : "");
 }
 
 const emailShell = (title, body, cta, url) => `
@@ -234,7 +223,10 @@ db.exec("CREATE INDEX IF NOT EXISTS idx_camps_slug ON camps(slug);"); // safe no
 for (const col of ["profilePhoto TEXT NOT NULL DEFAULT ''","verificationRequested INTEGER NOT NULL DEFAULT 0",
   "phoneVerified INTEGER NOT NULL DEFAULT 0","phoneVerifyCode TEXT",
   "claimed INTEGER NOT NULL DEFAULT 1","seedContactEmail TEXT NOT NULL DEFAULT ''",
-  "phoneVerifyRequestedAt TEXT"]) {
+  "phoneVerifyRequestedAt TEXT",
+  // Free-text bio shown on the public organizer profile: credentials, training,
+  // years running camps. Organizer-editable; empty until they write one.
+  "about TEXT NOT NULL DEFAULT ''"]) {
   try { db.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch (e) { /* exists */ }
 }
 try { db.exec("ALTER TABLE camps ADD COLUMN published INTEGER NOT NULL DEFAULT 1"); } catch (e) { /* exists */ }
@@ -462,6 +454,30 @@ db.exec(`CREATE TABLE IF NOT EXISTS admin_messages (
   }
 })();
 
+/* September security migration: additive, preserving existing rows. */
+if (!db.prepare("PRAGMA table_info(users)").all().some(c => c.name === "sessionVersion"))
+  db.exec("ALTER TABLE users ADD COLUMN sessionVersion INTEGER NOT NULL DEFAULT 0");
+db.exec(`CREATE TABLE IF NOT EXISTS deleted_seed_keys (
+  seedKey TEXT PRIMARY KEY, deletedAt TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS remember_deleted_seed BEFORE DELETE ON camps
+WHEN OLD.seedKey <> '' BEGIN
+  INSERT OR IGNORE INTO deleted_seed_keys(seedKey) VALUES (OLD.seedKey);
+END;
+CREATE TABLE IF NOT EXISTS contact_messages (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, message TEXT NOT NULL,
+  createdAt TEXT NOT NULL DEFAULT (datetime('now')), doneAt TEXT
+);`);
+db.exec(`CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);`);
+if (!db.prepare("SELECT 1 FROM app_migrations WHERE name='safe-claims-20260907'").get()) {
+  db.exec(`BEGIN;
+    DELETE FROM tokens WHERE purpose='claim';
+    UPDATE claims SET status='pending', resolvedAt=NULL WHERE status='approved';
+    INSERT INTO app_migrations(name) VALUES ('safe-claims-20260907');
+    COMMIT;`);
+}
+const mailer = require("./mailer")({ db, secret: JWT_SECRET, key: RESEND_KEY, from: EMAIL_FROM });
+
 /* slug + parsed-date backfill for camps that predate these columns */
 const slugify = (name) => String(name||"").toLowerCase().replace(/['’]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,80) || "camp";
 function uniqueSlug(name, excludeId = -1) {
@@ -506,6 +522,45 @@ function logAction(user, action, details) {
            user ? (user.role === "admin" ? "Admin" : (user.organizerName || user.contactName || user.email)) : "Public",
            user ? user.role : "public", String(action).slice(0,80), String(details||"").slice(0,1000));
   } catch (e) { console.error("log failed", e.message); }
+}
+
+/* ---------------------------------------------------------------------------
+   Admin notifications.
+
+   Everything that raises a badge or a new row in the admin console also emails
+   the admin, so nothing waits unseen for the next manual check.
+
+   The address is read from the admin account's own login email, NOT from
+   ADMIN_EMAIL — the env var only seeds the account at first boot, so if the
+   login email is ever changed these would otherwise keep going to a stale
+   address. Falls back to ADMIN_EMAIL if no admin row exists yet.
+
+   Never throws: a mail failure must not roll back the action that triggered it.
+--------------------------------------------------------------------------- */
+function adminNotifyEmail() {
+  try {
+    const row = db.prepare("SELECT email FROM users WHERE role='admin' ORDER BY id LIMIT 1").get();
+    if (row && emailOk(row.email)) return row.email;
+  } catch (e) { /* fall through to env */ }
+  const env = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  return emailOk(env) ? env : "";
+}
+
+/* summary: short "what happened" line shown in the email body.
+   detail:  optional extra HTML (already escaped by the caller).
+   where:   console tab to deep-link to, e.g. "claims". */
+async function notifyAdmin(subject, summary, detail = "", where = "") {
+  const to = adminNotifyEmail();
+  if (!to) return;
+  const url = where ? `${APP_URL}/account?tab=${encodeURIComponent(where)}` : `${APP_URL}/account`;
+  try {
+    await sendEmail(to, subject,
+      emailShell("New activity on Bim Kids",
+        `${summary}${detail ? `<br><br>${detail}` : ""}`,
+        "Open the admin console", url));
+  } catch (e) {
+    console.error("Admin notification failed:", subject, e.message);
+  }
 }
 db.exec(`CREATE TABLE IF NOT EXISTS claims (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -568,7 +623,7 @@ function bootstrap() {
   let added = 0;
   for (const c of seed) {
     const key = slugify(c.name);
-    if (db.prepare("SELECT 1 FROM camps WHERE seedKey=?").get(key)) continue;
+    if (db.prepare("SELECT 1 FROM camps WHERE seedKey=?").get(key) || db.prepare("SELECT 1 FROM deleted_seed_keys WHERE seedKey=?").get(key)) continue;
     // Each seed camp gets its own unclaimed account holding the real contact details
     // from the directory. Badges start empty — nothing is verified until the real
     // organizer claims the listing and goes through verification.
@@ -616,11 +671,12 @@ const rowToCamp = (r) => ({
   photos: (JSON.parse(r.photos || "[]")).map(f => "/uploads/" + f),
   flyer: r.flyer ? "/uploads/" + r.flyer : null,
   banner: r.banner ? "/uploads/" + r.banner : null,
-  ended: !!(r.endDate && r.endDate < new Date().toISOString().slice(0,10)),
+  ended: !!(r.endDate && r.endDate < localDay()),
   requiresMedia: !!r.requiresMedia,
   mediaComplete: !r.requiresMedia || (JSON.parse(r.photos || "[]").length >= 3 && !!r.flyer),
   ...(() => { const cm = contactMethodFor(r);
     return { requestsEnabled: !!cm.method, contactMethod: cm.method, waNumber: cm.method === "whatsapp" ? cm.wa : null }; })(),
+  reviewsOff: !!r.reviewsOff,
   published: r.published === undefined ? true : !!r.published,
   address: r.address || "",
   listingType: r.listingType || "camp",
@@ -684,23 +740,18 @@ const OWNER_JOIN_COLS = `u.role AS ownerRole, u.verified AS ownerVerified, u.pho
   u.claimed AS ownerClaimed, u.seedContactEmail AS ownerSeedEmail, u.organizerName AS ownerOrgName, u.contactName AS ownerContactName,
   u.profilePhoto AS ownerPhotoFile, u.phone AS ownerPhone,
   (SELECT COUNT(*) FROM documents d WHERE d.userId = u.id AND d.verified = 1) AS ownerVerifiedDocs`;
-/* Visible in browse, search, sitemap and suggestions: current camps only. */
 const CAMP_PUBLIC_WHERE = `u.disabled=0
   AND c.published=1
-  AND (c.endDate IS NULL OR date(c.endDate, '+30 days') >= date('now'))
   AND (c.requiresMedia=0 OR (json_array_length(c.photos) >= 3 AND c.flyer <> ''))`;
-
-/* Reachable by its own URL. Same rule WITHOUT the end-date cut-off, so a camp
-   that has finished still opens from a shared or emailed link — showing its
-   "Camp ended" badge and the claim prompt — instead of 404ing. It stays out of
-   browse and the sitemap, so parents are never shown a camp that has passed. */
-const CAMP_DIRECT_WHERE = `u.disabled=0
-  AND c.published=1
-  AND (c.requiresMedia=0 OR (json_array_length(c.photos) >= 3 AND c.flyer <> ''))`;
-const isoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v));
+// Published camps remain available as an archive. Discovery defaults to camps
+// that have not ended; the end date itself is still current in Barbados.
+const CAMP_CURRENT_WHERE = `(c.endDate IS NULL OR c.endDate='' OR c.endDate >= ?)`;
+const localDay = () => new Date(Date.now() - 4 * 3600 * 1000).toISOString().slice(0,10);
+const isoDate = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
+  && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0,10) === v;
 const publicUser = (u) => ({ id: u.id, email: u.email, organizerName: u.organizerName,
   contactName: u.contactName, phone: u.phone, role: u.role, disabled: !!u.disabled,
-  verified: !!u.verified, createdAt: u.createdAt,
+  verified: !!u.verified, createdAt: u.createdAt, about: u.about || "",
   profilePhoto: u.profilePhoto ? "/uploads/" + u.profilePhoto : null,
   verificationRequested: !!u.verificationRequested, phoneVerified: !!u.phoneVerified });
 const emailOk = (e) => typeof e === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
@@ -777,8 +828,26 @@ function sanitizeCampInput(body, { allowTrust = false } = {}) {
 
 /* ---------- App ---------- */
 const app = express();
+for (const method of ["get", "post", "put", "patch", "delete"]) {
+  const register = app[method].bind(app);
+  app[method] = (route, ...handlers) => {
+    if (!handlers.length) return register(route);
+    return register(route, ...handlers.map(fn => fn.constructor.name === "AsyncFunction"
+      ? (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next) : fn));
+  };
+}
 app.set("trust proxy", 1);
-app.use(helmet({ contentSecurityPolicy: false })); // CSP off: the SPA uses CDN React + inline Babel
+const inlineHashes = [...fs.readFileSync(path.join(__dirname,"public/index.html"),"utf8").matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  .map(m => "'sha256-"+crypto.createHash("sha256").update(m[1]).digest("base64")+"'");
+app.use(helmet({ contentSecurityPolicy: { directives: {
+  defaultSrc: ["'self'"], scriptSrc: ["'self'", ...inlineHashes, "https://www.googletagmanager.com", "https://cdnjs.cloudflare.com"],
+  styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com"],
+  fontSrc: ["'self'", "https://fonts.gstatic.com"], imgSrc: ["'self'", "data:", "blob:", "https:"],
+  connectSrc: ["'self'", "https://*.google-analytics.com", "https://*.analytics.google.com", "https://www.googletagmanager.com", "https://nominatim.openstreetmap.org"],
+  objectSrc: ["'none'"], baseUri: ["'self'"], frameAncestors: ["'self'"], formAction: ["'self'"],
+  upgradeInsecureRequests: process.env.NODE_ENV === "production" ? [] : null
+} } }));
+app.use("/api", (_req,res,next)=>{res.set("Cache-Control","no-store");next();});
 const jsonSmall = express.json({ limit: "200kb" });
 const BIG_BODY = /^\/api\/(ads\/submit|me\/photo|me\/documents|my\/camps\/\d+\/media)$/;
 app.use((req, res, next) => BIG_BODY.test(req.path) ? next() : jsonSmall(req, res, next));
@@ -880,11 +949,13 @@ function auth(req, res, next) {
   const user = db.prepare("SELECT * FROM users WHERE id=?").get(payload.uid);
   if (!user) return res.status(401).json({ error: "Account no longer exists." });
   if (user.disabled) return res.status(403).json({ error: "This account has been disabled." });
+  if ((payload.sv ?? -1) !== user.sessionVersion || !user.verified)
+    return res.status(401).json({ error: "Session expired. Please sign in again." });
   req.user = user;
   next();
 }
 const adminOnly = (req, res, next) => req.user.role === "admin" ? next() : res.status(403).json({ error: "Admin access required." });
-const issueToken = (u) => jwt.sign({ uid: u.id, role: u.role }, JWT_SECRET, { expiresIn: TOKEN_TTL });
+const issueToken = (u) => jwt.sign({ uid: u.id, role: u.role, sv: u.sessionVersion }, JWT_SECRET, { expiresIn: TOKEN_TTL });
 
 /* ================= AUTH ================= */
 app.post("/api/auth/register", authLimiter, async (req, res) => {
@@ -903,9 +974,16 @@ app.post("/api/auth/register", authLimiter, async (req, res) => {
   const raw = createToken(Number(r.lastInsertRowid), "verify", 24 * 60);
   try { await sendEmail(em, "Verify your Bim Kids account",
     emailShell("Confirm your email address",
-      `Thanks for registering <b>${str(organizerName,200).trim()}</b> on Bim Kids. Click below to verify your email and activate your organizer account. This link is valid for 24 hours.`,
+      `Thanks for registering <b>${escHtml(str(organizerName,200).trim())}</b> on Bim Kids. Click below to verify your email and activate your organizer account. This link is valid for 24 hours.`,
       "Verify my email", `${APP_URL}/verify-email?token=${raw}`));
   } catch (e) { /* logged in sendEmail; account exists, they can use Resend */ }
+  await notifyAdmin(
+    `New organizer registered: ${str(organizerName,200).trim()} — Bim Kids`,
+    `<b>${escHtml(str(organizerName,200).trim())}</b> created an organizer account. They still need to verify their email before signing in.`,
+    `<b>Email:</b> ${escHtml(em)}` +
+      (str(contactName,200).trim() ? `<br><b>Contact:</b> ${escHtml(str(contactName,200).trim())}` : "") +
+      (str(phone,50).trim() ? `<br><b>Phone:</b> ${escHtml(str(phone,50).trim())}` : ""),
+    "accounts");
   res.status(201).json({ ok: true, needsVerification: true,
     message: "Account created. Check your email for a verification link before signing in." });
 });
@@ -967,7 +1045,7 @@ app.post("/api/auth/reset-password", authLimiter, (req, res) => {
   const row = consumeToken(String(token || ""), "reset");
   if (!row) return res.status(400).json({ error: "This reset link is invalid or has expired. Request a new one." });
   // Proving control of the email also verifies it.
-  db.prepare("UPDATE users SET passwordHash=?, verified=1 WHERE id=?")
+  db.prepare("UPDATE users SET passwordHash=?, verified=1, sessionVersion=sessionVersion+1 WHERE id=?")
     .run(bcrypt.hashSync(newPassword, BCRYPT_ROUNDS), row.userId);
   db.prepare("DELETE FROM tokens WHERE userId=?").run(row.userId); // invalidate anything outstanding
   res.json({ ok: true, message: "Password updated. You can now sign in with your new password." });
@@ -976,14 +1054,18 @@ app.post("/api/auth/reset-password", authLimiter, (req, res) => {
 app.get("/api/me", auth, (req, res) => res.json({ user: publicUser(req.user) }));
 
 app.put("/api/me", auth, (req, res) => {
-  const { organizerName, contactName, phone } = req.body || {};
+  const { organizerName, contactName, phone, about } = req.body || {};
   const newOrg = str(organizerName ?? req.user.organizerName, 200).trim();
-  if (rejectBanned(res, newOrg, str(contactName ?? "", 200))) return;
+  const newAbout = "about" in (req.body || {}) ? str(about, 1500).trim() : (req.user.about || "");
+  if (rejectBanned(res, newOrg, str(contactName ?? "", 200), newAbout)) return;
+  // Same rule as reviews and the contact form: no links in free text.
+  if (LINK_RE.test(newAbout))
+    return res.status(400).json({ error: "Links aren't allowed in your About section — describe your experience in plain text." });
   const nameChanged = newOrg && newOrg !== req.user.organizerName;
   const newPhone = str(phone ?? req.user.phone, 50).trim();
   const phoneChanged = newPhone !== (req.user.phone || "");
-  db.prepare("UPDATE users SET organizerName=?, contactName=?, phone=? WHERE id=?")
-    .run(newOrg, str(contactName ?? req.user.contactName, 200).trim(), newPhone, req.user.id);
+  db.prepare("UPDATE users SET organizerName=?, contactName=?, phone=?, about=? WHERE id=?")
+    .run(newOrg, str(contactName ?? req.user.contactName, 200).trim(), newPhone, newAbout, req.user.id);
   if (phoneChanged && req.user.role !== "admin" && (req.user.phoneVerified || req.user.phoneVerifyCode)) {
     db.prepare("UPDATE users SET phoneVerified=0, phoneVerifyCode=NULL, phoneVerifyRequestedAt=NULL WHERE id=?").run(req.user.id);
     logAction(req.user, "account.phone-verify", `Phone number changed to ${newPhone || "(empty)"} — Contact Verified cleared`);
@@ -1026,7 +1108,7 @@ app.post("/api/me/change-email", auth, authLimiter, async (req, res) => {
     return res.status(409).json({ error: "That email is already in use." });
   const raw = createToken(req.user.id, "email", 60, { newEmail: em });
   try { await sendEmail(em, "Confirm your new Bim Kids email",
-    emailShell("Confirm your new email", `You asked to change your Bim Kids sign-in email to <b>${em}</b>. Click below to confirm — the change only happens after you do. This link is valid for 1 hour.`,
+    emailShell("Confirm your new email", `You asked to change your Bim Kids sign-in email to <b>${escHtml(em)}</b>. Click below to confirm — the change only happens after you do. This link is valid for 1 hour.`,
     "Confirm new email", `${APP_URL}/confirm-email?token=${raw}`)); } catch (e) {}
   res.json({ ok: true, message: "Check the new address for a confirmation link — your email only changes once you click it." });
 });
@@ -1037,7 +1119,7 @@ app.post("/api/auth/confirm-email-change", authLimiter, (req, res) => {
   if (db.prepare("SELECT id FROM users WHERE email=?").get(row.meta.newEmail))
     return res.status(409).json({ error: "That email is already in use." });
   const u = db.prepare("SELECT * FROM users WHERE id=?").get(row.userId);
-  db.prepare("UPDATE users SET email=?, verified=1 WHERE id=?").run(row.meta.newEmail, row.userId);
+  db.prepare("UPDATE users SET email=?, verified=1, sessionVersion=sessionVersion+1 WHERE id=?").run(row.meta.newEmail, row.userId);
   logAction(u, "account.email", `Changed login email to ${row.meta.newEmail}`);
   res.json({ ok: true, message: "Email updated. Sign in with your new address from now on." });
 });
@@ -1151,7 +1233,7 @@ app.post("/api/me/request-phone-verification", auth, authLimiter, async (req, re
   db.prepare("UPDATE users SET phoneVerifyCode=?, verificationRequested=1, phoneVerifyRequestedAt=datetime('now') WHERE id=?").run(code, req.user.id);
   logAction(req.user, "account.phone-verify", `Requested phone verification for ${req.user.phone}`);
   try { await sendEmail(req.user.email, "Your Bim Kids phone verification words",
-    emailShell("Phone verification", `The Bim Kids team will call you at <b>${req.user.phone}</b> to confirm it's really you. When we call, read us these three words:<br><br><span style="font-size:22px;font-weight:700;letter-spacing:.04em">${code}</span><br><br>Keep them handy — they're only sent to this email address.`,
+    emailShell("Phone verification", `The Bim Kids team will call you at <b>${escHtml(req.user.phone)}</b> to confirm it's really you. When we call, read us these three words:<br><br><span style="font-size:22px;font-weight:700;letter-spacing:.04em">${code}</span><br><br>Keep them handy — they're only sent to this email address.`,
     "Visit Bim Kids", APP_URL)); } catch (e) {}
   res.json({ ok: true, message: "Check your email — we've sent you three words. When the Bim Kids team calls your listed number, read them out to complete verification." });
 });
@@ -1162,22 +1244,26 @@ app.put("/api/me/password", auth, authLimiter, (req, res) => {
     return res.status(401).json({ error: "Current password is incorrect." });
   if (typeof newPassword !== "string" || newPassword.length < 10)
     return res.status(400).json({ error: "New password must be at least 10 characters." });
-  db.prepare("UPDATE users SET passwordHash=? WHERE id=?").run(bcrypt.hashSync(newPassword, BCRYPT_ROUNDS), req.user.id);
+  db.prepare("UPDATE users SET passwordHash=?, sessionVersion=sessionVersion+1 WHERE id=?").run(bcrypt.hashSync(newPassword, BCRYPT_ROUNDS), req.user.id);
   db.prepare("DELETE FROM tokens WHERE userId=? AND purpose='reset'").run(req.user.id);
-  res.json({ ok: true });
+  const freshUser = db.prepare("SELECT * FROM users WHERE id=?").get(req.user.id);
+  res.json({ ok: true, token: issueToken(freshUser), user: publicUser(freshUser) });
 });
 
 /* ================= PUBLIC CAMPS + LEADS ================= */
-app.get("/api/camps", (_req, res) => {
+app.get("/api/camps", (req, res) => {
+  const includeEnded = req.query.includeEnded === "1";
   const rows = db.prepare(
-    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE ${CAMP_PUBLIC_WHERE} ORDER BY c.featured DESC, c.name`
-  ).all();
+    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId
+     WHERE ${CAMP_PUBLIC_WHERE}${includeEnded ? "" : ` AND ${CAMP_CURRENT_WHERE}`}
+     ORDER BY c.featured DESC, c.name`
+  ).all(...(includeEnded ? [] : [localDay()]));
   res.json({ camps: rows.map(publicCamp) });
 });
 
 app.get("/api/camps/slug/:slug", (req, res) => {
   const r = db.prepare(
-    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.slug=? AND ${CAMP_DIRECT_WHERE}`
+    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.slug=? AND ${CAMP_PUBLIC_WHERE}`
   ).get(String(req.params.slug));
   if (!r) return res.status(404).json({ error: "Camp not found." });
   res.json({ camp: publicCamp(r) });
@@ -1187,20 +1273,20 @@ app.get("/api/camps/slug/:slug", (req, res) => {
    listing. Featured first, then by unique views in the last 30 days. Ended
    camps never appear. Raw view counts are NOT exposed — only the ordering. */
 app.get("/api/camps/:id/similar", (req, res) => {
-  const camp = db.prepare("SELECT id, category FROM camps WHERE id=?").get(Number(req.params.id));
+  const camp = visibleCamp(req.params.id);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay();
   const rows = db.prepare(`SELECT c.*, ${OWNER_JOIN_COLS},
       (SELECT COUNT(*) FROM analytics_events a WHERE a.kind='camp' AND a.target=CAST(c.id AS TEXT) AND a.day >= date('now','-30 days')) AS v30
     FROM camps c JOIN users u ON u.id=c.ownerId
-    WHERE ${CAMP_PUBLIC_WHERE} AND c.id<>? AND c.category=? AND (c.endDate IS NULL OR c.endDate='' OR c.endDate >= ?)
+    WHERE ${CAMP_PUBLIC_WHERE} AND c.id<>? AND c.category=? AND ${CAMP_CURRENT_WHERE}
     ORDER BY c.featured DESC, v30 DESC, c.name LIMIT 3`).all(camp.id, camp.category, today);
   res.json({ camps: rows.map(r => { const c = publicCamp(r); delete c.v30; return c; }) });
 });
 
 app.get("/api/camps/:id", (req, res) => {
   const r = db.prepare(
-    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=? AND u.disabled=0 AND c.published=1`
+    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=? AND ${CAMP_PUBLIC_WHERE}`
   ).get(Number(req.params.id));
   if (!r) return res.status(404).json({ error: "Camp not found." });
   res.json({ camp: publicCamp(r) });
@@ -1209,13 +1295,20 @@ app.get("/api/camps/:id", (req, res) => {
 app.get("/api/organizers/:id", (req, res) => {
   const u = db.prepare("SELECT * FROM users WHERE id=? AND disabled=0 AND role='camp'").get(Number(req.params.id));
   if (!u) return res.status(404).json({ error: "Organizer not found." });
+  // Unclaimed seed accounts aren't real profiles — nobody has verified or written
+  // anything about them, and their details came from a flyer, not the organizer.
+  if (!u.claimed) return res.status(404).json({ error: "Organizer not found." });
   const camps = db.prepare(
-    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.ownerId=? AND ${CAMP_DIRECT_WHERE} ORDER BY c.endDate IS NULL DESC, c.name`
+    `SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.ownerId=? AND ${CAMP_PUBLIC_WHERE} ORDER BY c.name`
   ).all(u.id);
+  const verifiedDocs = db.prepare("SELECT COUNT(*) n FROM documents WHERE userId=? AND verified=1").get(u.id).n || 0;
   res.json({ organizer: {
     id: u.id, organizerName: u.organizerName, contactName: u.contactName,
+    about: u.about || "",
     profilePhoto: u.profilePhoto ? "/uploads/" + u.profilePhoto : null,
     memberSince: u.createdAt, verified: !!u.verified,
+    // Derived from account state, never self-assigned — same rule as camp badges.
+    badges: { contact: !!u.phoneVerified, firstaid: verifiedDocs > 0 },
   }, camps: camps.map(publicCamp) });
 });
 
@@ -1224,7 +1317,7 @@ app.post("/api/leads", leadLimiter, async (req, res) => {
   const camp = db.prepare(`SELECT c.*, u.email AS ownerEmail, u.verified AS ownerVerified,
     u.claimed AS ownerClaimed, u.seedContactEmail AS ownerSeedEmail, u.role AS ownerRole,
     u.phone AS ownerPhone, u.phoneVerified AS ownerPhoneVerified
-    FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=?`).get(Number(campId));
+    FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=? AND ${CAMP_PUBLIC_WHERE}`).get(Number(campId));
   if (!camp) return res.status(404).json({ error: "Camp not found." });
 
   // The organizer's preferred contact method decides where this goes.
@@ -1238,14 +1331,19 @@ app.post("/api/leads", leadLimiter, async (req, res) => {
     return res.status(400).json({ error: "Name and a valid email are required." });
   if (rejectBanned(res, str(name, 200), str(message, 2000))) return;
   const nKids = ["1","2","3","4","5+"].includes(String(childrenCount)) ? String(childrenCount) : "1";
-  const ageList = (Array.isArray(ages) ? ages : []).map(a => clampInt(a, 0, 15, 0)).slice(0, 5);
+  if (ages !== undefined && (!Array.isArray(ages) || ages.length > 5 || ages.some(a => !Number.isInteger(a) || a < 0 || a > 19)))
+    return res.status(400).json({ error: "Children's ages must be whole numbers from 0 to 19." });
+  const ageList = ages || [];
   const childAge = `${nKids} child${nKids==="1"?"":"ren"}${ageList.length ? ", ages " + ageList.join(", ") : ""}`;
   db.prepare("INSERT INTO leads (campId,name,email,phone,childAge,message) VALUES (?,?,?,?,?,?)")
     .run(camp.id, str(name, 200).trim(), str(email, 200).trim().toLowerCase(),
          str(phone, 50).trim(), childAge, str(message, 2000).trim());
 
   const pName = str(name,200).trim(), pEmail = str(email,200).trim().toLowerCase(), pPhone = str(phone,50).trim();
-  const enquiryBlock = `<b>${pName}</b> (${pEmail}${pPhone ? ", " + pPhone : ""}) asked about <b>${camp.name}</b>.<br><br><b>Children:</b> ${childAge}<br><b>Message:</b> ${str(message,2000).trim() || "—"}`;
+  const enquiryBlock = `<b>${escHtml(pName)}</b> (${escHtml(pEmail)}${pPhone ? ", " + escHtml(pPhone) : ""}) asked about <b>${escHtml(camp.name)}</b>.<br><br><b>Children:</b> ${escHtml(childAge)}<br><b>Message:</b> ${escHtml(str(message,2000).trim() || "—").replace(/\n/g,"<br>")}`;
+
+  // No admin email per enquiry — deliberately noisy at volume. Enquiries are
+  // recorded as leads and reviewed in the Leads tab of the admin console.
 
   if (cm.method === "whatsapp") {
     // Same content as the email version, formatted for a WhatsApp message the
@@ -1262,27 +1360,28 @@ app.post("/api/leads", leadLimiter, async (req, res) => {
     return res.status(201).json({ ok: true, whatsapp: { number: cm.wa, text } });
   }
 
+  let delivery;
   if (seedTarget) {
     // The camp hasn't claimed its Bim Kids listing yet. Send the enquiry to their
     // directory email AND invite them to claim the listing to manage it themselves.
     const listingUrl = `${APP_URL}/camps/${camp.slug}`;
-    try { await sendEmail(seedTarget, `A parent enquired about ${camp.name} — via Bim Kids`,
+    try { delivery = await sendEmail(seedTarget, `A parent enquired about ${camp.name} — via Bim Kids`,
       emailShell("You have a new enquiry on Bim Kids",
         `${enquiryBlock}<br><br>Please reply to the parent above directly.<br><br>—<br><b>Q: Why am I getting this email?</b><br>A: Your camp flyer was picked up by our team and added to the directory. You can claim your camp listing for free by clicking here: <a href="${listingUrl}">${listingUrl}</a>. Claiming your listing allows you to manage all the details and enquiries within the platform.`,
-        "Claim your listing", listingUrl)); } catch (e) {}
+        "Claim your listing", listingUrl), pEmail); } catch (e) {}
   } else {
-    try { await sendEmail(claimedTarget, `New enquiry: ${camp.name} — via Bim Kids`,
+    try { delivery = await sendEmail(claimedTarget, `New enquiry: ${camp.name} — via Bim Kids`,
       emailShell("New parent enquiry", `${enquiryBlock}<br><br>Please reply to the parent directly.`,
-        "View your listings", APP_URL)); } catch (e) {}
+        "View your listings", APP_URL), pEmail); } catch (e) {}
   }
-  res.status(201).json({ ok: true });
+  res.status(201).json({ ok: true, delivery: delivery?.status || "queued" });
 });
 
 /* ================= OWNER / ADMIN CAMP MANAGEMENT ================= */
 app.get("/api/my/camps", auth, (req, res) => {
   const rows = req.user.role === "admin"
-    ? db.prepare("SELECT * FROM camps ORDER BY featured DESC, name").all()
-    : db.prepare("SELECT * FROM camps WHERE ownerId=? ORDER BY name").all(req.user.id);
+    ? db.prepare(`SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId ORDER BY c.featured DESC, c.name`).all()
+    : db.prepare(`SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.ownerId=? ORDER BY c.name`).all(req.user.id);
   res.json({ camps: rows.map(rowToCamp) });
 });
 
@@ -1293,7 +1392,7 @@ app.post("/api/my/camps", auth, (req, res) => {
   if (!s.name || !s.name.trim()) return res.status(400).json({ error: "Camp name is required." });
   if (rejectBanned(res, s.name, s.subtitle, s.descr, s.day, s.bring, s.area, s.address, s.dates, s.weeks, s.grp, s.organizer, s.lead)) return;
   if (s.dateError) return res.status(400).json({ error: s.dateError });
-  if (s.endDate && s.endDate < new Date().toISOString().slice(0,10))
+  if (s.endDate && s.endDate < localDay())
     return res.status(400).json({ error: "The end date is in the past — please set dates for an upcoming camp." });
   // WhatsApp as preferred contact needs a verified phone on the owning account.
   if (s.preferredContact === "whatsapp" && !isAdmin && !(req.user.phoneVerified && waDigits(req.user.phone)))
@@ -1320,9 +1419,15 @@ app.post("/api/my/camps", auth, (req, res) => {
       s.address || "", s.season || "summer", s.preferredContact || "");
   const camp = db.prepare("SELECT * FROM camps WHERE id=?").get(r.lastInsertRowid);
   logAction(req.user, "camp.create", `Created camp "${camp.name}" (#${camp.id})`);
-  res.status(201).json({ camp: rowToCamp(camp) });
+  res.status(201).json({ camp: ownedCampResult(camp.id) });
 });
 
+function ownedCampResult(id) {
+  return rowToCamp(db.prepare(`SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=?`).get(id));
+}
+function visibleCamp(id) {
+  return db.prepare(`SELECT c.*, ${OWNER_JOIN_COLS} FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=? AND ${CAMP_PUBLIC_WHERE}`).get(Number(id));
+}
 function loadOwnedCamp(req, res) {
   const camp = db.prepare("SELECT * FROM camps WHERE id=?").get(Number(req.params.id));
   if (!camp) { res.status(404).json({ error: "Camp not found." }); return null; }
@@ -1344,7 +1449,7 @@ app.put("/api/my/camps/:id", auth, (req, res) => {
   // If the organizer is *changing* the end date, it must not be in the past.
   // (Leaving an already-ended camp's date untouched while editing other fields is fine.)
   if ("endDate" in s && s.endDate && s.endDate !== camp.endDate &&
-      s.endDate < new Date().toISOString().slice(0,10))
+      s.endDate < localDay())
     return res.status(400).json({ error: "The end date is in the past — please set dates for an upcoming camp." });
   if (s.preferredContact === "whatsapp") {
     const owner = db.prepare("SELECT phone, phoneVerified, claimed FROM users WHERE id=?").get(camp.ownerId);
@@ -1357,6 +1462,8 @@ app.put("/api/my/camps/:id", auth, (req, res) => {
     address: "address" in s ? s.address : camp.address,
     season: "season" in s ? s.season : (camp.season || "summer"),
     preferredContact: "preferredContact" in s ? s.preferredContact : (camp.preferredContact || "") };
+  if (merged.startDate && merged.endDate && merged.endDate < merged.startDate)
+    return res.status(400).json({ error: "The end date can't be before the start date." });
   db.prepare(`UPDATE camps SET featured=?,name=?,category=?,subtitle=?,organizer=?,lead=?,ageMin=?,ageMax=?,
     parish=?,area=?,price=?,priceUnit=?,dates=?,weeks=?,grp=?,descr=?,day=?,bring=?,badges=?,startDate=?,endDate=?,published=?,address=?,season=?,preferredContact=?,updatedAt=datetime('now') WHERE id=?`)
     .run(merged.featured ? 1 : 0, merged.name, merged.category, merged.subtitle, merged.organizer, merged.lead,
@@ -1365,7 +1472,7 @@ app.put("/api/my/camps/:id", auth, (req, res) => {
       merged.startDate, merged.endDate, merged.published ? 1 : 0, merged.address || "", merged.season, merged.preferredContact, camp.id);
   const changed = Object.keys(s).filter(k => k !== "badges" || isAdmin).join(", ") || "nothing";
   logAction(req.user, "camp.update", `Updated camp "${merged.name}" (#${camp.id}): ${changed}`);
-  res.json({ camp: rowToCamp(db.prepare("SELECT * FROM camps WHERE id=?").get(camp.id)) });
+  res.json({ camp: ownedCampResult(camp.id) });
 });
 
 /* ---- camp media: photos (max 10, 2MB each), flyer (3MB), banner (2MB) ---- */
@@ -1388,7 +1495,7 @@ app.post("/api/my/camps/:id/media", express.json({ limit: "6mb" }), auth, (req, 
     db.prepare(`UPDATE camps SET ${kind}=?, updatedAt=datetime('now') WHERE id=?`).run(rel, camp.id);
     logAction(req.user, "camp.media", `Uploaded ${kind} for "${camp.name}" (#${camp.id}): ${rel}`);
   }
-  res.json({ camp: rowToCamp(db.prepare("SELECT * FROM camps WHERE id=?").get(camp.id)) });
+  res.json({ camp: ownedCampResult(camp.id) });
 });
 
 app.delete("/api/my/camps/:id/media", auth, (req, res) => {
@@ -1407,18 +1514,18 @@ app.delete("/api/my/camps/:id/media", auth, (req, res) => {
     db.prepare(`UPDATE camps SET ${kind}='', updatedAt=datetime('now') WHERE id=?`).run(camp.id);
     logAction(req.user, "camp.media", `Removed ${kind} from "${camp.name}" (#${camp.id})`);
   } else return res.status(400).json({ error: "Unknown media kind." });
-  res.json({ camp: rowToCamp(db.prepare("SELECT * FROM camps WHERE id=?").get(camp.id)) });
+  res.json({ camp: ownedCampResult(camp.id) });
 });
 
 app.put("/api/my/camps/:id/photo-order", auth, (req, res) => {
   const camp = loadOwnedCamp(req, res); if (!camp) return;
   const current = JSON.parse(camp.photos || "[]");
   const wanted = Array.isArray(req.body?.photos) ? req.body.photos.map(p => String(p).replace(/^\/uploads\//, "")) : [];
-  if (wanted.length !== current.length || !wanted.every(p => current.includes(p)))
+  if (wanted.length !== current.length || new Set(wanted).size !== wanted.length || !wanted.every(p => current.includes(p)))
     return res.status(400).json({ error: "Photo order must contain exactly the existing photos." });
   db.prepare("UPDATE camps SET photos=?, updatedAt=datetime('now') WHERE id=?").run(JSON.stringify(wanted), camp.id);
   logAction(req.user, "camp.media", `Reordered photos on "${camp.name}" (#${camp.id})`);
-  res.json({ camp: rowToCamp(db.prepare("SELECT * FROM camps WHERE id=?").get(camp.id)) });
+  res.json({ camp: ownedCampResult(camp.id) });
 });
 
 app.delete("/api/my/camps/:id", auth, (req, res) => {
@@ -1473,7 +1580,7 @@ const recommendCount = (campId) =>
 const MAX_RECS_PER_IP_PER_CAMP = 5;
 
 app.post("/api/camps/:id/recommend", recommendLimiter, (req, res) => {
-  const camp = db.prepare("SELECT id, reviewsOff FROM camps WHERE id=? AND published=1").get(Number(req.params.id));
+  const camp = visibleCamp(req.params.id);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   if (camp.reviewsOff) return res.status(403).json({ error: "Recommendations are turned off for this listing." });
 
@@ -1530,7 +1637,7 @@ function publicReview(r) {
 
 // Submit a review — enters as pending until the email link is clicked.
 app.post("/api/camps/:id/reviews", reviewLimiter, async (req, res) => {
-  const camp = db.prepare("SELECT * FROM camps WHERE id=?").get(Number(req.params.id));
+  const camp = visibleCamp(req.params.id);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   if (camp.reviewsOff) return res.status(403).json({ error: "Reviews are turned off for this listing." });
 
@@ -1558,7 +1665,7 @@ app.post("/api/camps/:id/reviews", reviewLimiter, async (req, res) => {
   // `rating` is a legacy column kept only to satisfy the existing NOT NULL
   // constraint — star ratings were replaced by the recommendation count.
   db.prepare(`INSERT INTO reviews (campId,email,displayName,rating,body,status,verifyToken,ip)
-    VALUES (?,?,?,5,?,'pending',?,?)`).run(camp.id, email, displayName, body, verifyToken, ip);
+    VALUES (?,?,?,5,?,'pending',?,?)`).run(camp.id, email, displayName, body, hashToken(verifyToken), ip);
 
   const link = `${APP_URL}/api/reviews/verify?token=${verifyToken}`;
   try {
@@ -1573,8 +1680,10 @@ app.post("/api/camps/:id/reviews", reviewLimiter, async (req, res) => {
 // Click-through from the email: publish + notify the organizer.
 app.get("/api/reviews/verify", async (req, res) => {
   const token = str(req.query.token, 100);
-  const review = token ? db.prepare("SELECT * FROM reviews WHERE verifyToken=?").get(token) : null;
+  const review = token ? db.prepare("SELECT * FROM reviews WHERE (verifyToken=? OR verifyToken=?) AND createdAt > datetime('now','-24 hours')").get(hashToken(token), token) : null;
   if (!review) return res.redirect(`${APP_URL}/?review=invalid`);
+  const currentCamp = visibleCamp(review.campId);
+  if (!currentCamp || currentCamp.reviewsOff) return res.redirect(`${APP_URL}/?review=invalid`);
   if (review.status === "pending") {
     // A ban applied between submit and verify still blocks publication.
     if (db.prepare("SELECT 1 FROM review_bans WHERE email=?").get(review.email)) {
@@ -1591,6 +1700,12 @@ app.get("/api/reviews/verify", async (req, res) => {
           `<b>${escHtml(review.displayName)}</b> left a review for <b>${escHtml(camp.name)}</b>.<br><br>"${escHtml(review.body)}"<br><br>You can reply from your dashboard.`,
           "Open your dashboard", `${APP_URL}/account`)); } catch (e) {}
     }
+    await notifyAdmin(
+      `New review published: ${camp.name} — Bim Kids`,
+      `<b>${escHtml(review.displayName)}</b> published a review for <b>${escHtml(camp.name)}</b>.`,
+      `${escHtml(review.body)}<br><br><b>Reviewer email:</b> ${escHtml(review.email)}` +
+        `<br><b>Organizer notified:</b> ${owner && owner.claimed && owner.verified ? "yes" : "no — listing unclaimed or unverified"}`,
+      "reviews");
     return res.redirect(`${APP_URL}/camps/${camp.slug}?review=published`);
   }
   const camp = db.prepare("SELECT slug FROM camps WHERE id=?").get(review.campId);
@@ -1599,21 +1714,32 @@ app.get("/api/reviews/verify", async (req, res) => {
 
 // Public list for a camp.
 app.get("/api/camps/:id/reviews", (req, res) => {
-  const camp = db.prepare("SELECT id FROM camps WHERE id=?").get(Number(req.params.id));
+  const camp = visibleCamp(req.params.id);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   const rows = db.prepare("SELECT * FROM reviews WHERE campId=? AND status='published' ORDER BY publishedAt DESC, id DESC").all(camp.id);
   res.json({ ...reviewStats(camp.id), reviews: rows.map(publicReview) });
 });
 
 // Report a published review (one per IP per review).
-app.post("/api/reviews/:id/report", (req, res) => {
+app.post("/api/reviews/:id/report", async (req, res) => {
   const review = db.prepare("SELECT * FROM reviews WHERE id=? AND status='published'").get(Number(req.params.id));
   if (!review) return res.status(404).json({ error: "Review not found." });
   const ip = clientIp(req);
+  let fresh = false;
   try {
     db.prepare("INSERT INTO review_reports (reviewId,reason,ip) VALUES (?,?,?)").run(review.id, str(req.body?.reason, 300), ip);
     db.prepare("UPDATE reviews SET reportCount=reportCount+1 WHERE id=?").run(review.id);
+    fresh = true;
   } catch (e) { /* duplicate report from same IP — ignore */ }
+  if (fresh) {
+    const camp = db.prepare("SELECT name FROM camps WHERE id=?").get(review.campId);
+    await notifyAdmin(
+      `Review reported${camp ? `: ${camp.name}` : ""} — Bim Kids`,
+      `A published review${camp ? ` on <b>${escHtml(camp.name)}</b>` : ""} has been reported. Moderate it in the Reviews tab.`,
+      `<b>Reason:</b> ${escHtml(str(req.body?.reason, 300) || "—")}` +
+        `<br><b>Review:</b> ${escHtml(String(review.body || "").slice(0, 300))}`,
+      "reviews");
+  }
   res.json({ ok: true, message: "Thanks — our team will take a look." });
 });
 
@@ -1701,11 +1827,9 @@ app.post("/api/my/camps/:id/request-featured", auth, async (req, res) => {
     return res.status(409).json({ error: "You've already requested this — the Bim Kids team will be in touch." });
   db.prepare("INSERT INTO featured_requests (campId, userId) VALUES (?,?)").run(camp.id, req.user.id);
   logAction(req.user, "featured.request", `Featured listing requested for "${camp.name}" (#${camp.id})`);
-  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
-  try { if (adminEmail) await sendEmail(adminEmail, "Featured listing request — Bim Kids",
-    emailShell("Featured listing request",
-      `<b>${escHtml(req.user.organizerName || req.user.email)}</b> (${escHtml(req.user.email)}) has requested a <b>Featured listing</b> for <b>${escHtml(camp.name)}</b>. Get in touch with them to arrange it.`,
-      "Open the admin console", APP_URL)); } catch (e) {}
+  await notifyAdmin("Featured listing request — Bim Kids",
+    `<b>${escHtml(req.user.organizerName || req.user.email)}</b> (${escHtml(req.user.email)}) has requested a <b>Featured listing</b> for <b>${escHtml(camp.name)}</b>. Get in touch with them to arrange it.`,
+    "", "ads");
   res.status(201).json({ ok: true, message: "Request sent — the Bim Kids team will contact you about featuring this listing." });
 });
 
@@ -1774,8 +1898,8 @@ app.post("/api/track", trackLimiter, (req, res) => {
 /* Admin analytics: camp views + deltas + enquiry conversion, daily series, pages, referrers. */
 app.get("/api/admin/analytics", auth, adminOnly, (req, res) => {
   const dayRe = /^\d{4}-\d{2}-\d{2}$/;
-  const to = dayRe.test(String(req.query.to)) ? String(req.query.to) : barbadosDay();
-  const from = dayRe.test(String(req.query.from)) ? String(req.query.from) : to;
+  const to = isoDate(String(req.query.to)) ? String(req.query.to) : barbadosDay();
+  const from = isoDate(String(req.query.from)) ? String(req.query.from) : to;
   if (from > to) return res.status(400).json({ error: "from must not be after to." });
   // previous window of equal length, ending the day before `from`
   const spanDays = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
@@ -1804,8 +1928,8 @@ app.get("/api/my/stats", auth, (req, res) => {
   if (!ORGANIZER_STATS_ENABLED && req.user.role !== "admin")
     return res.status(403).json({ error: "Listing stats aren't available yet — coming soon." });
   const dayRe = /^\d{4}-\d{2}-\d{2}$/;
-  const to = dayRe.test(String(req.query.to)) ? String(req.query.to) : barbadosDay();
-  const from = dayRe.test(String(req.query.from)) ? String(req.query.from) : to;
+  const to = isoDate(String(req.query.to)) ? String(req.query.to) : barbadosDay();
+  const from = isoDate(String(req.query.from)) ? String(req.query.from) : to;
   const rows = db.prepare(`SELECT c.id, c.name,
       (SELECT COUNT(*) FROM analytics_events a WHERE a.kind='camp' AND a.target=CAST(c.id AS TEXT) AND a.day BETWEEN ? AND ?) AS views
     FROM camps c WHERE c.ownerId=? ORDER BY views DESC`).all(from, to, req.user.id);
@@ -1822,20 +1946,20 @@ app.post("/api/contact", leadLimiter, async (req, res) => {
   if (hasLink(message) || hasLink(name))
     return res.status(400).json({ error: "Links aren't allowed in the contact form — please describe your question in plain text." });
   if (rejectBanned(res, name, message)) return;
+  db.prepare("INSERT INTO contact_messages(name,email,message) VALUES (?,?,?)").run(name,email,message);
   const safeName = escHtml(name), safeMsg = escHtml(message).replace(/\n/g, "<br>");
-  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  await notifyAdmin("Contact Form on BimKids.net",
+    `<b>${safeName}</b> sent a message through the contact form.`,
+    `<b>Email:</b> ${escHtml(email)}<br><b>Message:</b><br>${safeMsg}<br><br>—<br>Reply directly to the sender's address above.`,
+    "");
   try {
-    if (adminEmail) await sendEmail(adminEmail, "Contact Form on BimKids.net",
-      emailShell("New contact form message",
-        `<b>Name:</b> ${safeName}<br><b>Email:</b> ${escHtml(email)}<br><b>Message:</b><br>${safeMsg}<br><br>—<br>Reply directly to the sender's address above.`,
-        "Visit Bim Kids", APP_URL));
     await sendEmail(email, "We received your message — Bim Kids",
       emailShell("Thanks for getting in touch",
         `Hi ${safeName},<br><br>We've received your message and will get back to you as soon as we can. Here's a copy of what you sent:<br><br><b>Name:</b> ${safeName}<br><b>Email:</b> ${escHtml(email)}<br><b>Message:</b><br><i>${safeMsg}</i><br><br>— The Bim Kids Team`,
         "Visit Bim Kids", APP_URL));
   } catch (e) {}
   logAction(null, "contact.submit", `Contact form from ${email}: ${message.slice(0, 120)}`);
-  res.status(201).json({ ok: true, message: "Message sent — we've emailed you a copy and will get back to you soon." });
+  res.status(201).json({ ok: true, message: "Message received — your full message is saved, and an email copy has been requested. We will get back to you soon." });
 });
 
 /* ================= ADMIN ↔ ORGANIZER MESSAGES =================
@@ -1894,16 +2018,15 @@ app.patch("/api/my/admin-messages/:id", auth, async (req, res) => {
   if (m.status === "resolved") return res.status(409).json({ error: "Already resolved." });
   db.prepare("UPDATE admin_messages SET status='resolved', resolvedSeen=0, updatedAt=datetime('now') WHERE id=?").run(m.id);
   logAction(req.user, "adminmsg.resolve", `Organizer marked admin message #${m.id} as resolved`);
-  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
-  try { if (adminEmail) await sendEmail(adminEmail, "An organizer resolved your message — Bim Kids",
-    emailShell("Message resolved", `<b>${escHtml(req.user.organizerName || req.user.email)}</b> marked your admin message as resolved. Check their listing to confirm the change was made.`,
-    "Open the admin console", APP_URL)); } catch (e) {}
+  await notifyAdmin("An organizer resolved your message — Bim Kids",
+    `<b>${escHtml(req.user.organizerName || req.user.email)}</b> marked your admin message as resolved. Check their listing to confirm the change was made.`,
+    "", "messages");
   res.json({ ok: true });
 });
 
 /* ================= REPORT A LISTING ================= */
-app.post("/api/reports", leadLimiter, (req, res) => {
-  const camp = db.prepare("SELECT id,name FROM camps WHERE id=?").get(Number(req.body?.campId));
+app.post("/api/reports", leadLimiter, async (req, res) => {
+  const camp = visibleCamp(req.body?.campId);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   const reason = str(req.body?.reason, 500).trim();
   if (!reason) return res.status(400).json({ error: "Please tell us what's wrong with the listing." });
@@ -1916,6 +2039,11 @@ app.post("/api/reports", leadLimiter, (req, res) => {
   if (photo && !/^\/uploads\/[\w-]+\/[\w.-]+$/.test(photo)) photo = "";
   db.prepare("INSERT INTO reports (campId,reason,email,photo) VALUES (?,?,?,?)").run(camp.id, reason, email, photo);
   logAction(null, "report.submit", `Listing reported: "${camp.name}" (#${camp.id}) — ${reason.slice(0,120)}${photo ? " [photo]" : ""}`);
+  await notifyAdmin(
+    `Listing reported: ${camp.name} — Bim Kids`,
+    `<b>${escHtml(camp.name)}</b> has been reported${photo ? " (a photo was flagged)" : ""}. Review it in the Reports tab.`,
+    `<b>Reason:</b> ${escHtml(reason)}` + (email ? `<br><b>Reported by:</b> ${escHtml(email)}` : ""),
+    "reports");
   res.status(201).json({ ok: true, message: "Thanks — the Bim Kids team will review this listing." });
 });
 
@@ -1976,9 +2104,9 @@ app.patch("/api/admin/reports/:id", auth, adminOnly, async (req, res) => {
    these listings were built from flyers, not organizer submissions), then
    approval sends a secure link. Ownership only transfers once the requester
    clicks that link and proves they control the inbox by setting a password. */
-app.post("/api/claims", leadLimiter, (req, res) => {
+app.post("/api/claims", leadLimiter, async (req, res) => {
   const { campId, name, email, phone, message } = req.body || {};
-  const camp = db.prepare("SELECT c.*, u.claimed AS ownerClaimed FROM camps c JOIN users u ON u.id=c.ownerId WHERE c.id=?").get(Number(campId));
+  const camp = visibleCamp(campId);
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   if (camp.ownerClaimed) return res.status(409).json({ error: "This listing is already managed by its organizer." });
   const em = str(email, 200).trim().toLowerCase();
@@ -1989,6 +2117,13 @@ app.post("/api/claims", leadLimiter, (req, res) => {
   if (pending) return res.status(409).json({ error: "You already have a pending claim for this listing — we'll be in touch." });
   db.prepare("INSERT INTO claims (campId,name,email,phone,message) VALUES (?,?,?,?,?)")
     .run(camp.id, str(name,200).trim(), em, str(phone,50).trim(), str(message,1000).trim());
+  await notifyAdmin(
+    `New listing claim: ${camp.name} — Bim Kids`,
+    `<b>${escHtml(str(name,200).trim())}</b> has requested to claim <b>${escHtml(camp.name)}</b>. Review and approve or reject it in the Claims tab.`,
+    `<b>Email:</b> ${escHtml(em)}` +
+      (str(phone,50).trim() ? `<br><b>Phone:</b> ${escHtml(str(phone,50).trim())}` : "") +
+      (str(message,1000).trim() ? `<br><b>Message:</b><br>${escHtml(str(message,1000).trim())}` : ""),
+    "claims");
   res.status(201).json({ ok: true, message: "Thanks — we've received your claim request. The Bim Kids team reviews these personally and will follow up by email." });
 });
 
@@ -2014,56 +2149,66 @@ app.patch("/api/admin/claims/:id", auth, adminOnly, async (req, res) => {
     db.prepare("UPDATE claims SET status='rejected', resolvedAt=datetime('now') WHERE id=?").run(claim.id);
     logAction(req.user, "claim.reject", `Rejected claim by ${claim.email} for camp #${claim.campId}`);
     try { await sendEmail(claim.email, "About your Bim Kids listing claim",
-      emailShell("Claim not approved", `Thanks for your interest in managing <b>${camp?.name || "this listing"}</b> on Bim Kids. We weren't able to verify this claim. If you believe this is a mistake, please reply to this email or contact us directly.`,
+      emailShell("Claim not approved", `Thanks for your interest in managing <b>${escHtml(camp?.name || "this listing")}</b> on Bim Kids. We weren't able to verify this claim. If you believe this is a mistake, please reply to this email or contact us directly.`,
       "Visit Bim Kids", APP_URL)); } catch (e) {}
     return res.json({ ok: true });
   }
   if (action !== "approve") return res.status(400).json({ error: "Unknown action." });
 
-  // The camp is owned by an unclaimed seed account. If the claimant already has a
-  // real, verified account elsewhere, move the camp to it. Otherwise convert THIS
-  // seed account into the claimant's account (they set a password via the link).
   const seedOwner = db.prepare("SELECT * FROM users WHERE id=?").get(camp.ownerId);
-  const existing = db.prepare("SELECT * FROM users WHERE email=? AND id<>?").get(claim.email, camp.ownerId);
-
-  if (existing && existing.verified && !existing.disabled) {
-    // Already-proven inbox — transfer the camp to it and retire the seed account.
-    db.prepare("UPDATE camps SET ownerId=?, updatedAt=datetime('now') WHERE id=?").run(existing.id, camp.id);
-    if (!db.prepare("SELECT 1 FROM camps WHERE ownerId=?").get(seedOwner.id))
-      db.prepare("DELETE FROM users WHERE id=?").run(seedOwner.id); // clean up empty seed shell
-    db.prepare("UPDATE claims SET status='completed', resolvedAt=datetime('now') WHERE id=?").run(claim.id);
-    logAction(req.user, "claim.approve", `Approved claim by ${claim.email} for "${camp.name}" — transferred to existing account`);
-    try { await sendEmail(claim.email, "You now manage a listing on Bim Kids",
-      emailShell("Claim approved", `Good news — <b>${camp.name}</b> is now linked to your Bim Kids account. Sign in to edit it any time.`,
-      "Sign in to Bim Kids", APP_URL)); } catch (e) {}
-    return res.json({ ok: true, transferred: true });
-  }
-
-  // Convert the seed account into the claimant's real account. Set their claim
-  // email as the login now, but keep claimed=0 until they actually set a password
-  // via the link — so the public listing stays "unclaimed" until setup completes.
-  db.prepare("UPDATE users SET email=?, contactName=?, phone=?, verified=0 WHERE id=?")
-    .run(claim.email, claim.name || seedOwner.contactName, claim.phone || seedOwner.phone, seedOwner.id);
-  const raw = createToken(seedOwner.id, "claim", 24 * 60, { campId: camp.id });
-  db.prepare("UPDATE claims SET status='approved', resolvedAt=datetime('now') WHERE id=?").run(claim.id);
-  logAction(req.user, "claim.approve", `Approved claim by ${claim.email} for "${camp.name}" (#${camp.id}) — awaiting link click`);
-  try { await sendEmail(claim.email, "Claim your Bim Kids listing",
-    emailShell("Set up your account", `Your claim for <b>${camp.name}</b> has been approved. Click below to set a password and take control of your listing. This link is valid for 24 hours.`,
-    "Set my password", `${APP_URL}/claim-account?token=${raw}`)); } catch (e) {}
-  res.json({ ok: true, transferred: false });
+  if (!seedOwner || seedOwner.role !== "camp" || seedOwner.claimed || seedOwner.disabled)
+    return res.status(409).json({ error: "Ownership has changed. This claim can no longer be approved." });
+  const existing = db.prepare("SELECT * FROM users WHERE email=? AND id<>?").get(claim.email, seedOwner.id);
+  if (existing && (existing.role !== "camp" || existing.disabled || !existing.verified || !existing.claimed))
+    return res.status(409).json({ error: "This email already has an account that is not eligible. Ask the organiser to verify their account, then review the claim again." });
+  let raw;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("DELETE FROM tokens WHERE userId=? AND purpose='claim'").run(seedOwner.id);
+    db.prepare("UPDATE claims SET status='rejected', resolvedAt=datetime('now') WHERE campId=? AND id<>? AND status IN ('pending','approved')").run(camp.id, claim.id);
+    if (existing) {
+      db.prepare("UPDATE camps SET ownerId=?, updatedAt=datetime('now') WHERE id=?").run(existing.id, camp.id);
+      db.prepare("UPDATE claims SET status='completed', resolvedAt=datetime('now') WHERE id=?").run(claim.id);
+      if (!db.prepare("SELECT 1 FROM camps WHERE ownerId=?").get(seedOwner.id))
+        db.prepare("DELETE FROM users WHERE id=?").run(seedOwner.id);
+    } else {
+      raw = createToken(seedOwner.id, "claim", 24 * 60, { campId: camp.id, claimId: claim.id,
+        email: claim.email, contactName: claim.name, phone: claim.phone });
+      db.prepare("UPDATE claims SET status='approved', resolvedAt=datetime('now') WHERE id=?").run(claim.id);
+    }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  logAction(req.user, "claim.approve", `Approved claim #${claim.id} for camp #${camp.id}`);
+  await sendEmail(claim.email, "Claim approved — Bim Kids",
+    emailShell(existing ? "Claim approved" : "Set up your account",
+      `Your claim for <b>${escHtml(camp.name)}</b> has been approved.${existing ? " Sign in to manage the listing." : " Set your password using the link within 24 hours."}`,
+      existing ? "Sign in" : "Set my password", existing ? `${APP_URL}/account` : `${APP_URL}/claim-account?token=${raw}`));
+  res.json({ ok: true, transferred: !!existing });
 });
 
 app.post("/api/auth/claim-password", authLimiter, (req, res) => {
   const { token, newPassword } = req.body || {};
   if (typeof newPassword !== "string" || newPassword.length < 10)
     return res.status(400).json({ error: "Password must be at least 10 characters." });
-  const row = consumeToken(String(token || ""), "claim");
-  if (!row) return res.status(400).json({ error: "This claim link is invalid or has expired. Contact Bim Kids for a new one." });
-  db.prepare("UPDATE users SET passwordHash=?, verified=1, claimed=1 WHERE id=?").run(bcrypt.hashSync(newPassword, BCRYPT_ROUNDS), row.userId);
-  const campId = row.meta?.campId;
-  // The account being claimed already owns its camp (it was the seed account), so no
-  // ownership move is needed — just mark any approved claim for this camp completed.
-  if (campId) db.prepare("UPDATE claims SET status='completed' WHERE campId=? AND status='approved'").run(campId);
+  const raw = str(token, 200);
+  const row = db.prepare("SELECT * FROM tokens WHERE tokenHash=? AND purpose='claim' AND usedAt IS NULL AND expiresAt>datetime('now')").get(hashToken(raw));
+  let meta; try { meta = JSON.parse(row?.meta || "null"); } catch {}
+  const camp = meta && db.prepare("SELECT * FROM camps WHERE id=?").get(meta.campId);
+  const owner = row && db.prepare("SELECT * FROM users WHERE id=?").get(row.userId);
+  const claim = meta?.claimId && db.prepare("SELECT * FROM claims WHERE id=? AND campId=? AND status='approved'").get(meta.claimId, meta.campId);
+  if (!row || !claim || !camp || !owner || camp.ownerId !== owner.id || owner.claimed || owner.disabled || owner.role !== "camp")
+    return res.status(400).json({ error: "This claim link is invalid or has expired. Contact Bim Kids for a new approval." });
+  if (db.prepare("SELECT id FROM users WHERE email=? AND id<>?").get(meta.email, owner.id))
+    return res.status(409).json({ error: "This email now belongs to an account. Contact Bim Kids to link the listing safely." });
+  const hash = bcrypt.hashSync(newPassword, BCRYPT_ROUNDS);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("UPDATE users SET email=?,contactName=?,phone=?,passwordHash=?,verified=1,claimed=1,phoneVerified=0,phoneVerifyCode=NULL,sessionVersion=sessionVersion+1 WHERE id=?")
+      .run(meta.email, meta.contactName || owner.contactName, meta.phone || owner.phone, hash, owner.id);
+    db.prepare("DELETE FROM tokens WHERE userId=?").run(owner.id);
+    db.prepare("UPDATE claims SET status='completed',resolvedAt=datetime('now') WHERE id=?").run(claim.id);
+    db.exec("COMMIT");
+  } catch(e) { db.exec("ROLLBACK"); throw e; }
   res.json({ ok: true, message: "Your account is set up and the listing is now yours to manage. Sign in to get started." });
 });
 
@@ -2204,7 +2349,7 @@ app.get("/api/admin/documents/:id/file", auth, adminOnly, (req, res) => {
 
 /* ---- audit log (admin), filterable by date range; defaults to today ---- */
 app.get("/api/admin/log", auth, adminOnly, (req, res) => {
-  const from = isoDate(String(req.query.from||"")) ? String(req.query.from) : new Date().toISOString().slice(0,10);
+  const from = isoDate(String(req.query.from||"")) ? String(req.query.from) : localDay();
   const to = isoDate(String(req.query.to||"")) ? String(req.query.to) : from;
   const rows = db.prepare(
     "SELECT * FROM log WHERE date(createdAt) >= ? AND date(createdAt) <= ? ORDER BY id DESC LIMIT 1000"
@@ -2230,7 +2375,7 @@ app.patch("/api/admin/accounts/:id", auth, adminOnly, async (req, res) => {
     `${disabled ? "Disabled" : "Re-enabled"} account ${target.email}${reason ? " — reason: " + reason : ""}`);
   if (disabled) {
     try { await sendEmail(target.email, "Your Bim Kids account has been disabled",
-      emailShell("Account disabled", `Your Bim Kids organizer account has been disabled and your listings are no longer visible on the site.${reason ? "<br><br><b>Reason:</b> " + reason : ""}<br><br>If you believe this is a mistake, reply to this email.`,
+      emailShell("Account disabled", `Your Bim Kids organizer account has been disabled and your listings are no longer visible on the site.${reason ? "<br><br><b>Reason:</b> " + escHtml(reason) : ""}<br><br>If you believe this is a mistake, reply to this email.`,
       "Visit Bim Kids", APP_URL)); } catch (e) {}
   }
   res.json({ account: publicUser(db.prepare("SELECT * FROM users WHERE id=?").get(target.id)) });
@@ -2255,18 +2400,16 @@ app.patch("/api/admin/camps/:id/featured", auth, adminOnly, (req, res) => {
   const camp = db.prepare("SELECT * FROM camps WHERE id=?").get(Number(req.params.id));
   if (!camp) return res.status(404).json({ error: "Camp not found." });
   db.prepare("UPDATE camps SET featured=?, updatedAt=datetime('now') WHERE id=?").run(req.body?.featured ? 1 : 0, camp.id);
-  res.json({ camp: rowToCamp(db.prepare("SELECT * FROM camps WHERE id=?").get(camp.id)) });
+  res.json({ camp: ownedCampResult(camp.id) });
 });
 
 /* ================= STATIC SITE ================= */
 /* ---------- SITEMAP ----------
-   Generated live from published, still-visible camps plus the static pages, so
-   Google always has the current listing set without anything to maintain. */
+   Published camp pages stay reachable, including clearly labelled archives. */
 app.get("/sitemap.xml", (_req, res) => {
-  const today = new Date().toISOString().slice(0, 10);
   const staticPages = ["", "/browse", "/faq", "/about", "/contact", "/terms", "/privacy"];
   const camps = db.prepare(`SELECT c.slug, c.updatedAt FROM camps c JOIN users u ON u.id=c.ownerId
-    WHERE ${CAMP_PUBLIC_WHERE} AND (c.endDate IS NULL OR c.endDate='' OR date(c.endDate,'+30 days') >= ?)`).all(today);
+    WHERE ${CAMP_PUBLIC_WHERE}`).all();
   const url = (loc, lastmod, priority) =>
     `<url><loc>${escHtml(loc)}</loc>${lastmod ? `<lastmod>${lastmod.slice(0,10)}</lastmod>` : ""}<priority>${priority}</priority></url>`;
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
@@ -2281,6 +2424,7 @@ app.get("/sitemap.xml", (_req, res) => {
    unfurl with a rich preview if the tags are in the HTML itself. Every route gets
    site-level tags; camp pages get the camp's name, details, and flyer/photo — so
    sharing a Bim Kids link now shows the flyer PLUS a tappable path to enquire. */
+app.get("/index.html", (_req,res)=>res.redirect(301,"/"));
 app.use(express.static(path.join(__dirname, "public"), { index: false }));
 
 const INDEX_HTML = fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8");
@@ -2351,7 +2495,81 @@ function campLd(camp) {
   return JSON.stringify([ev, crumbs]);
 }
 
+/* ---------------------------------------------------------------------------
+   Server-rendered camp content.
+
+   The SPA compiles its JSX in the browser, so until React mounts, <body> is an
+   empty <div id="root">. Crawlers that don't wait for that render see a page
+   with a title, canonical and JSON-LD but zero body text — Google reads that as
+   a soft 404, which is why camp pages weren't being indexed.
+
+   This injects the real listing text into #root. React's createRoot() replaces
+   the container's children when it mounts, so this is a crawler and first-paint
+   fallback only; the SPA itself is untouched.
+--------------------------------------------------------------------------- */
+const paraHtml = (text) => String(text || "")
+  .split(/\n+/).map(s => s.trim()).filter(Boolean)
+  .map(s => `<p>${escHtml(s)}</p>`).join("");
+
+function campHtml(camp) {
+  const photos = JSON.parse(camp.photos || "[]");
+  const img = camp.flyer ? `/uploads/${camp.flyer}` : (photos.length ? `/uploads/${photos[0]}` : "");
+  const price = camp.price == null
+    ? "Price on request"
+    : `$${camp.price} BBD per ${camp.priceUnit || "week"}`;
+
+  const facts = [
+    ["Activity", camp.category],
+    ["Ages", `${camp.ageMin}–${camp.ageMax}`],
+    ["Parish", camp.parish],
+    ["Location", camp.area],
+    ["Dates", camp.dates],
+    ["Weeks", camp.weeks],
+    ["Group", camp.grp],
+    ["Price", price],
+  ].filter(([, v]) => v);
+
+  const section = (heading, text) =>
+    text ? `<section><h2>${escHtml(heading)}</h2>${paraHtml(text)}</section>` : "";
+
+  const organizer = [camp.organizer, camp.lead].filter(Boolean).join(" · ");
+
+  return [
+    `<article>`,
+    camp.endDate && camp.endDate < localDay()
+      ? `<span class="ended-chip">Camp ended</span><p>This camp has ended. Dates and prices are shown for reference.</p>` : "",
+    `<h1>${escHtml(camp.name)}</h1>`,
+    camp.subtitle ? `<p>${escHtml(camp.subtitle)}</p>` : "",
+    img ? `<img src="${escHtml(img)}" alt="${escHtml(camp.name)}" width="600">` : "",
+    `<ul>` + facts.map(([k, v]) => `<li><strong>${escHtml(k)}:</strong> ${escHtml(v)}</li>`).join("") + `</ul>`,
+    section("About this camp", camp.descr),
+    section("A typical day", camp.day),
+    section("What to bring", camp.bring),
+    organizer ? `<section><h2>Who runs it</h2><p>${escHtml(organizer)}</p></section>` : "",
+    `<p><a href="/browse">Browse all kids camps in Barbados</a></p>`,
+    `</article>`,
+  ].filter(Boolean).join("\n");
+}
+
 const KNOWN_ROUTES = new Set(["/", "/browse", "/faq", "/about", "/contact", "/terms", "/privacy", "/account"]);
+
+/* Organizer profiles have the same empty-body problem as camp pages did. */
+function organizerHtml(o, camps) {
+  const who = o.contactName || o.organizerName;
+  return [
+    `<article>`,
+    `<h1>${escHtml(who)}</h1>`,
+    `<p>Lead organizer${o.organizerName ? ` · ${escHtml(o.organizerName)}` : ""}</p>`,
+    o.profilePhoto ? `<img src="/uploads/${escHtml(o.profilePhoto)}" alt="${escHtml(who)}" width="160">` : "",
+    o.about ? `<section><h2>About</h2>${paraHtml(o.about)}</section>` : "",
+    camps.length
+      ? `<section><h2>Camps by ${escHtml(o.organizerName || who)}</h2><ul>` +
+        camps.map(c => `<li><a href="/camps/${escHtml(c.slug)}">${escHtml(c.name)}</a>${c.endDate && c.endDate < localDay() ? ' <span class="ended-chip">Camp ended</span>' : ''}</li>`).join("") + `</ul></section>`
+      : "",
+    `<p><a href="/browse">Browse all kids camps in Barbados</a></p>`,
+    `</article>`,
+  ].filter(Boolean).join("\n");
+}
 
 function renderIndex(req, res) {
   // Unknown API paths get a JSON 404, never the HTML shell.
@@ -2361,15 +2579,19 @@ function renderIndex(req, res) {
   let title = "Bim Kids — The trusted guide to camps & activities in Barbados";
   let canonical = `${APP_URL}${KNOWN_ROUTES.has(req.path) ? (req.path === "/" ? "" : req.path) : ""}` || APP_URL;
   let ld = SITE_LD();
-  let status = 200;
+  const sensitive = /^\/(verify-email|reset-password|claim-account|confirm-email|confirm-delete|account)\/?$/.test(req.path);
+  if (sensitive) res.set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" });
+  let status = KNOWN_ROUTES.has(req.path) || sensitive ? 200 : 404;
+  let body = "";
 
   const m = /^\/camps\/([a-z0-9-]+)\/?$/.exec(req.path);
   if (m) {
     // Same visibility rule as the public lists/sitemap — a camp hidden there
     // must not answer 200 here, or crawlers index pages parents can't reach.
     const camp = db.prepare(`SELECT c.* FROM camps c JOIN users u ON u.id=c.ownerId
-      WHERE c.slug=? AND ${CAMP_DIRECT_WHERE}`).get(m[1]);
+      WHERE c.slug=? AND ${CAMP_PUBLIC_WHERE}`).get(m[1]);
     if (camp) {
+      status = 200;
       const photos = JSON.parse(camp.photos || "[]");
       const img = camp.flyer ? `/uploads/${camp.flyer}` : (photos.length ? `/uploads/${photos[0]}` : "/Banner.png");
       const price = camp.price == null ? "Price on request" : `$${camp.price} BBD/${camp.priceUnit || "week"}`;
@@ -2378,20 +2600,65 @@ function renderIndex(req, res) {
       canonical = `${APP_URL}/camps/${camp.slug}`;
       ld = campLd(camp);
       tags = ogTags({ title, desc: bits.join(" · ").slice(0, 200), image: `${APP_URL}${img}`, url: canonical });
+      body = campHtml(camp);
     } else {
       // A camp URL that doesn't exist is a real 404 — soft 404s waste crawl budget.
       status = 404;
       title = "Camp not found — Bim Kids";
     }
+  } else if (/^\/(camps|organizers)\/?$/.test(req.path)) {
+    // Bare /camps/ and /organizers/ are not real pages. They were answering 200
+    // with generic homepage metadata, which Google logged as soft 404s.
+    status = 404;
+    title = "Page not found — Bim Kids";
+  } else {
+    const om = /^\/organizers\/(\d+)\/?$/.exec(req.path);
+    if (om) {
+      const o = db.prepare("SELECT * FROM users WHERE id=? AND disabled=0 AND role='camp' AND claimed=1").get(Number(om[1]));
+      if (o) {
+        status = 200;
+        const camps = db.prepare(`SELECT c.name, c.slug, c.endDate FROM camps c JOIN users u ON u.id=c.ownerId
+          WHERE c.ownerId=? AND ${CAMP_PUBLIC_WHERE} ORDER BY c.name`).all(o.id);
+        const who = o.contactName || o.organizerName;
+        title = `${who} — ${o.organizerName || "Camp organizer"} — Bim Kids`;
+        canonical = `${APP_URL}/organizers/${o.id}`;
+        const desc = (o.about || `${who} runs ${camps.length} camp${camps.length === 1 ? "" : "s"} on Bim Kids.`).slice(0, 200);
+        tags = ogTags({ title, desc,
+          image: o.profilePhoto ? `${APP_URL}/uploads/${o.profilePhoto}` : `${APP_URL}/Banner.png`, url: canonical });
+        body = organizerHtml(o, camps);
+      } else {
+        status = 404;
+        title = "Organizer not found — Bim Kids";
+      }
+    }
   }
 
-  const head = `${tags}\n<link rel="canonical" href="${escHtml(canonical)}">\n<script type="application/ld+json">${ld}</script>`;
+  // Escape "<" inside JSON embedded in a <script> block. Without this, a camp or
+  // organizer field containing "</script>" closes the tag early and anything after
+  // it executes as HTML — a stored XSS. Escaping just "<" keeps the JSON valid
+  // (\u003c is a legal JSON string escape) while making tag-breakout impossible.
+  const ldSafe = String(ld).replace(/</g, "\\u003c");
+  const head = `${tags}\n<link rel="canonical" href="${escHtml(canonical)}">\n<script type="application/ld+json">${ldSafe}</script>`;
   res.status(status).set("Content-Type", "text/html; charset=utf-8");
+  // Function replacements, not strings: camp copy and prices contain "$", and a
+  // literal "$&" / "$'" in a replacement string would splice in matched text.
   res.send(INDEX_HTML
-    .replace(/<title>.*?<\/title>/, `<title>${escHtml(title)}</title>`)
-    .replace("<!--OGTAGS-->", head));
+    .replace(/<title>.*?<\/title>/, () => `<title>${escHtml(title)}</title>`)
+    .replace("<!--OGTAGS-->", () => head)
+    .replace('<div id="root"></div>', () => `<div id="root">${body}</div>`));
 }
 
+app.get("/api/admin/contact-messages", auth, adminOnly, (_req,res) =>
+  res.json({ messages: db.prepare("SELECT * FROM contact_messages ORDER BY id DESC LIMIT 500").all() }));
+app.get("/api/admin/email-delivery", auth, adminOnly, (_req,res) => res.json({ emails: mailer.list() }));
+app.post("/api/admin/email-delivery/:id/retry", auth, adminOnly, async (req,res) => {
+  res.json(await mailer.retry(String(req.params.id)));
+});
 app.get("*", renderIndex);
+app.use((err, req, res, next) => {
+  console.error("Request failed:", req.method, req.path, err.message);
+  if (res.headersSent) return next(err);
+  res.status(err.status === 413 ? 413 : 500).json({ error: err.status === 413 ? "That upload is too large." : "Something went wrong. Please try again." });
+});
 
 app.listen(PORT, () => console.log(`Bim Kids platform running on port ${PORT}`));

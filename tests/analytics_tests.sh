@@ -1,8 +1,21 @@
 #!/bin/bash
+if [ -z "${BIMKIDS_TEST_CHILD:-}" ]; then
+  python3 "$(dirname "$0")/isolate.py" "$0"
+  exit $?
+fi
+wait_ready(){
+  for i in $(seq 1 200); do
+    kill -0 "$1" 2>/dev/null || { echo "Server exited during startup" >&2; exit 1; }
+    curl -sf "http://localhost:$2/api/camps" >/dev/null && return
+    sleep 0.1
+  done
+  echo "Server readiness timed out" >&2; exit 1
+}
+trap 'for pid in ${SRV:-} ${SRV2:-}; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done' EXIT
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf /tmp/an && mkdir -p /tmp/an
 DATA_DIR=/tmp/an ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3360 node server.js > /tmp/an.log 2>&1 &
-SRV=$!; sleep 14
+SRV=$!; wait_ready "$SRV" 3360
 B=localhost:3360; J='Content-Type: application/json'
 pass=0; fail=0
 jq(){ python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" 2>/dev/null; }
@@ -24,7 +37,7 @@ chk "$N" 2 "second visitor makes it 2"
 echo "=== DAY BOUNDARY ==="
 YDAY=$(python3 -c "import datetime; print((datetime.datetime.utcnow()-datetime.timedelta(hours=4)-datetime.timedelta(days=1)).strftime('%Y-%m-%d'))")
 python3 - <<PYEOF
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('/tmp/an/bimkids.db')
 db.execute("INSERT OR IGNORE INTO analytics_events (kind,target,visitorId,day) VALUES ('camp','$CID','$V1','$YDAY')")
 db.commit()
@@ -81,7 +94,7 @@ echo "=== OLD-TABLE MIGRATION ==="
 kill $SRV 2>/dev/null; sleep 1
 rm -rf /tmp/anmig && mkdir -p /tmp/anmig
 python3 - <<PYEOF3
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('/tmp/anmig/bimkids.db')
 db.execute('''CREATE TABLE analytics_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,17 +106,17 @@ db.execute("INSERT INTO analytics_events (kind,target,visitorId,day) VALUES ('ca
 db.commit()
 PYEOF3
 DATA_DIR=/tmp/anmig ADMIN_EMAIL=admin@bimkids.bb ADMIN_PASSWORD='Adm1n-Str0ng-Pass!' PORT=3361 node server.js > /tmp/anmig.log 2>&1 &
-SRV2=$!; sleep 14
+SRV2=$!; wait_ready "$SRV2" 3361
 grep -q "rebuilt to accept share events" /tmp/anmig.log && { echo "  ✓ old table migrated on boot"; pass=$((pass+1)); } || { echo "  ✗ migration didn't run"; fail=$((fail+1)); }
 OLD=$(python3 -c "
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('/tmp/anmig/bimkids.db')
 print(db.execute(\"SELECT COUNT(*) FROM analytics_events WHERE kind='camp'\").fetchone()[0])")
 chk "$OLD" 1 "pre-migration data preserved"
 CID2=$(curl -s localhost:3361/api/camps|jq "d['camps'][0]['id']")
 curl -s -X POST localhost:3361/api/track -H "$J" -d "{\"vid\":\"$V1\",\"events\":[{\"kind\":\"share\",\"target\":\"$CID2\"}]}" >/dev/null
 NS=$(python3 -c "
-import sqlite3
+import sqlite_fixture as sqlite3
 db=sqlite3.connect('/tmp/anmig/bimkids.db')
 print(db.execute(\"SELECT COUNT(*) FROM analytics_events WHERE kind='share'\").fetchone()[0])")
 chk "$NS" 1 "share events accepted after migration"
@@ -112,3 +125,5 @@ kill $SRV2 2>/dev/null
 echo ""
 echo "ANALYTICS RESULT: $pass passed, $fail failed"
 kill $SRV 2>/dev/null
+
+[ "$fail" -eq 0 ]
