@@ -1,0 +1,126 @@
+1806 PROPERTY MAP: SOURCE AND LIMITS
+
+Source: “1806 Plat of the Synagogue Site”, published on the Synagogue
+Historic District's history page:
+https://synagoguehistoricdistrict.com/history
+Full scan:
+https://images.squarespace-cdn.com/content/v1/59134610197aead6e3a562fa/1512690220008-BO9S5Y6GCC3HBBE45LJF/old%2Bmap%2Bsidebyside.jpg
+
+The left-hand drawing was traced in the scan's pixel coordinate system.
+Two building outlines and visible site lines were redrawn approximately.
+Burial grounds are clickable labels at the source positions; full parcel
+boundaries are not asserted. Seven western abutter labels are selectable.
+Burgos initials and Lousada initials need a clearer source. Names are not
+expanded into full identities without corroboration. The map does not
+assert each named neighbour's religion, residency or legal title history.
+No 1806 property is joined to a 1782/1796 financial entry by name alone.
+The wider town view is a historical reference image, without an unverified
+synagogue marker or an unverified survey overlay.
+
+Future expansion requires measured/geographically locatable plans, deeds,
+and levy-book property descriptions. A town-wide property atlas is not yet
+supported by the material incorporated into this first neighbourhood layer.
+
+SUPPORTING FINANCIAL RESEARCH
+
+SWAN STREET RESEARCH PILOT: EVIDENCE AND CHECKS
+21 October 2026
+
+SOURCE
+Martyn J. Bowden, "Disasters, Revolutions, and Discrimination in an Era of
+Economic Depression 1766-1796: The World of the Sephardic Jews of Bridgetown,
+Barbados, Part 3," Journal of the Barbados Museum & Historical Society,
+LXII (2016), pp. 77-151. Table 8, pp. 146-147 (PDF page 36).
+https://www.barrow-lousada.org/PDFdocs/Bowen.pdf#page=36
+
+Town context: John Gibson's c. 1766 Bridgetown map, already included in
+the existing site, credited to UTA Libraries / The Portal to Texas History.
+https://texashistory.unt.edu/ark:/67531/metapth231584/
+
+EXTRACTION
+The scanned table was inspected visually. All listed owner and occupier
+entries, including non-Jewish neighbours, have been retained. Names repeat
+where the source repeats them. Counts are source entries, not distinct
+individuals and not unique parcels across the two dates.
+
+1782: 48 owner entries (8 in source left column; 40 right),
+      38 occupier entries (15 left; 23 right).
+1796: 58 owner entries (15 left; 43 right),
+      43 occupier entries (19 left; 24 right).
+Total: 106 owner entries + 81 occupier entries = 187.
+
+Money follows the table's stated pounds sterling. Property ratings and
+personal head taxes are separate quantities. Decimals reproduce the
+table's notation. No modern purchasing-power conversion is supplied.
+
+The source column and the order WITHIN that column are retained.
+The financial entries are presented as a supporting list. Source-column
+order does not establish physical frontage, neighbouring buildings, tenancy
+or a parcel match. Entry numbers are editorial source references.
+
+NUMERICAL CROSS-CHECK
+The transcribed right-column property ratings sum to 1974 in 1782 and
+2218.5 in 1796, agreeing with the narrative's Jewish-owned totals.
+Right-column head taxes sum to 178.25 and 180.5, also agreeing.
+The 1796 left-column property ratings sum to 577, agreeing.
+
+Some LEFT-COLUMN totals in the printed narrative differ from the table:
+- 1782 property ratings: table entries sum to 392; prose gives 393.
+- 1782 occupier head taxes: entries sum to 94.25; prose gives 76.25.
+- 1796 occupier head taxes: entries sum to 63; prose gives 48.
+The pilot retains the individually printed table values. It does not
+silently change them to force agreement and does not present aggregate
+tax comparisons. These discrepancies require the underlying levy books
+or a correction from the author/editor to resolve.
+
+IDENTITY LINKS
+SUPPORTED
+Abraham Lindo, 1782 -> M.I. 350, Abraham Lindo junior, died 30 March 1784.
+Bowden's p. 149 explicitly identifies junior and his death in 1784.
+The memorial identifies junior, his occupation and date. This supports
+the person, not a surveyed building location.
+
+PROBABLE / REQUIRES CHECKING
+David Pinheiro dcd, 1782 -> M.I. 297, died 23 November 1781.
+Jael Pinheiro, 1782 -> M.I. 298 (indexed Jail), widow, died 2 June 1782.
+Moses Aboab, 1782 -> M.I. 363 (source has a Hebrew-year discrepancy).
+David Aboab, 1796 -> M.I. 356, merchant, died 5 September 1800.
+Mord. Burgos Massiah, 1796 -> SH-174-15, died 31 May 1801.
+No probate-to-assessment or address concordance is claimed for these.
+
+FAMILY CONTEXT ONLY
+Rachel Nunes Castello, 1782 -> a research lead to Sarah's M.I. 362,
+which names David and Rachel as parents, and the existing family
+biography. This is NOT a burial identity assigned to Rachel.
+
+EXCLUSIONS
+David Lindo in 1796 is NOT linked to David senior, M.I. 353 (died 1759).
+Jos. Abr. Belinfante is NOT linked to Mehir Belinfante (died 1752).
+The abbreviations Jos. Abr., Ar., Mord. and (R) have not been expanded
+into assumed individuals. Same names in two years do not prove the same
+person, premises or continued ownership.
+
+READINGS TO REVISIT
+The 1796 entry transcribed "R. Baruch for Present (fn)" has uncertain
+wording; it is flagged accordingly. The source's historical racial
+classification is not used as proof of religion or genealogical identity.
+An asterisk appears next to the 1782 Abraham Lindo rating of 60; its
+meaning is not established here.
+
+NEXT RESEARCH
+1. Compare the levy-book manuscript entries and clarify the monetary
+   discrepancies and flagged names.
+2. Use wills, deeds and business records to test the probable identities.
+3. Seek street numbers, measured plans and deed boundaries before placing
+   individual buildings on a geographic map.
+4. Add other documented years and streets as separate dated layers.
+5. Confirm attribution and any publication terms for further source images.
+
+VALIDATION
+All pre-existing embedded data, source text, biographies, photographs and
+cemetery-plan geometry are preserved exactly. Automated checks cover
+record counts, identity safeguards, search, year/role filters, shareable
+routes, financial CSV columns, the inscription dialog and return route,
+the existing 287 grave outlines and the biographies directory.
+Browser checks cover the town view, street detail, inscription opening,
+and search/table layout in a phone-sized viewport.

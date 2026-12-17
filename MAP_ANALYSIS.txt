@@ -1,0 +1,76 @@
+NIDHE ISRAEL CEMETERY PLAN — NUMBERING AND COVERAGE
+Prepared 21 October 2026
+
+FINDING
+The supplied plan explicitly states: "Numbering is according to SHILSTONE."
+The labels therefore use Shilstone monument numbers, rather than a separate
+modern sequence of burial plot numbers. The redraw links 190 readable numeric
+labels to the existing Enclosure A monument_number field. It contains 287
+clickable outlines in total, including named later memorials, foundations and
+unlabelled outlines. Each outline has its own stable map identifier.
+
+EXAMPLES OF THE NUMERIC CROSSWALK
+5     Abraham Baruch Henriques
+48a   Simha Abigail Valverde
+54a   Unidentified memorial
+54b   Jacob De Piza [fragmentary]
+91    Raphael Pereira de Leao
+149   David Nunes Castello
+254   Hannah Senior [Faleso in register]
+
+These are database correspondences, not independent readings of gravestones.
+The unusual suffix labels 48a, 54a and 54b support the stated numbering system.
+No. 48a is drawn south of No. 48, consistent with Shilstone's description.
+
+IMPORTANT DISTINCTIONS
+- The plan covers Enclosure A. Carigal is indexed in B (M.I. 256), and Mehir
+  Belinfante in C (M.I. 322); neither has been assigned a position on this plan.
+- C2 is a separate plan annotation. It has not been misread as No. 42; the
+  small stone labelled 42 is separately drawn by the western boundary.
+- The current database has two separate entries numbered 172: Daniel Massiah
+  on p. 78 and Isaac de Meiza on p. 79. The map presents both as unresolved
+  candidates. It does not silently select an occupant.
+- A small label written b, a question mark, faint pencil notes, near 211, and
+  later memorial names have no guessed numeric link. Unclear name lettering
+  is identified in entry notes. A future photograph can establish the link.
+- Numbers absent or not confidently readable, including 253, are not filled
+  in from numerical sequence. Absence from this redraw does not imply that a
+  grave does not exist. Search still offers indexed records without a plotted
+  position, with an explicit explanation.
+
+CONDITION AND LOCATION MARKS
+F: stone not yet in place or missing.
+Dashed outline: no foundation visible; needs to be built, per the source key.
+Red foundation in unexcavated area: general position only; sequence is correct
+according to the plan. These become dotted / hatched approximate outlines.
+Red dot: stone needed moving to the indicated location when annotated.
+Asterisk: stone was on its original foundation and did not need moving.
+Ur: unreadable / illegible.
+
+The handwritten date appears to be August 2002. No condition mark is presented
+as a verified statement about the cemetery today. The redraw is schematic,
+based on a photograph of a hand drawing. It preserves relative placement and
+sequence; it is not a measured, georeferenced, or survey-accurate plan.
+
+ADDING PHOTOS AND EPITAPHS
+Each map location can have photographs, captions, credits and a new epitaph
+transcription. Existing Shilstone transcriptions remain separate. The default
+empty photo message is intentional; book-page photographs are not relabelled
+as grave photographs. Data keys can address either a stable plot ID (A-149)
+or a specific archive record ID (MI-149). For duplicate 172, photographs can be
+attached to plot A-172 without deciding between the two candidate records.
+
+VALIDATION
+The archive database (622 records), master transcription, original archive
+images and nine biographies are retained unchanged from the 20 October ZIP.
+All 190 numeric labels join to existing Enclosure A entries. IDs are unique.
+Source/DOM checks cover name and number search, selected-grave routes, full
+record dialogs, return links to the map, unresolved 172, records outside this
+plan, zoom controls, original-plan viewing, and existing biography/search
+navigation. The SVG was rasterized and inspected for layout. Browser access
+to the local preview was blocked, so full visual browser and device testing
+has not been completed.
+
+PUBLICATION
+This package is ready to update the existing GitHub / Render website. It has
+not been deployed to that website from this conversation.

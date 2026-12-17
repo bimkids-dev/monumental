@@ -1,0 +1,592 @@
+{
+  "enclosure": "B",
+  "positionBasis": "Coordinates are relative to this enclosure’s diagram. Each entry includes its identification status.",
+  "plots": [
+    {
+      "id": "256",
+      "status": "Reconstructed",
+      "page": 101,
+      "why": "Shilstone describes three slabs beside the path at the northwest corner. The first was Carigal’s stone, broken into five pieces. The outlines in this corner are indistinct, so its position remains uncertain.",
+      "photo": [
+        "b060",
+        36,
+        80
+      ],
+      "x": 1133.75,
+      "y": 262.53
+    },
+    {
+      "id": "257",
+      "status": "Reconstructed",
+      "page": 101,
+      "why": "The second of the three corner slabs belongs to Isaac. The proposed order puts him between Carigal and Rachel. The individual edges are unclear here.",
+      "photo": [
+        "b060",
+        84,
+        88
+      ],
+      "x": 1127.51,
+      "y": 315.96
+    },
+    {
+      "id": "258",
+      "status": "Reconstructed",
+      "page": 101,
+      "why": "Rachel is third in the first group. Shilstone describes a gap before the child’s stone. The edges of the slabs in this corner are indistinct.",
+      "photo": [
+        "b060",
+        126,
+        92
+      ],
+      "x": 1121.27,
+      "y": 360.03
+    },
+    {
+      "id": "259",
+      "status": "Reconstructed",
+      "page": 103,
+      "why": "The small feature beyond the corner group may be a child’s stone. Shilstone records the name Joseph Jacob Lindo and a broken lower right corner. The register reverses the given names.",
+      "photo": [
+        "b060",
+        173,
+        98
+      ],
+      "x": 1125.56,
+      "y": 400.2
+    },
+    {
+      "id": "260",
+      "status": "Reconstructed",
+      "page": 103,
+      "why": "Shilstone places Sarah first in a pair after the child’s stone. The two slabs near the shrub fit this description, though their order is uncertain.",
+      "photo": [
+        "b060",
+        260,
+        112
+      ],
+      "x": 1096.31,
+      "y": 481.32
+    },
+    {
+      "id": "261",
+      "status": "Reconstructed",
+      "page": 103,
+      "why": "Moses follows Sarah in the pair. This is the nearer slab as seen from the shrub. The adjacent fragment mentioned next has no secure position.",
+      "photo": [
+        "b060",
+        321,
+        118
+      ],
+      "x": 1086.56,
+      "y": 526.326
+    },
+    {
+      "id": "262",
+      "status": "Unidentified",
+      "page": 104,
+      "why": "Only the lower left corner of this slab survived when Shilstone recorded it. Its present location is unknown."
+    },
+    {
+      "id": "263",
+      "status": "Reconstructed",
+      "page": 105,
+      "why": "After a gap, Shilstone starts a row of five with Luna. The slab beside the shrub begins a group of that size leading towards the gatepost.",
+      "photo": [
+        "a030",
+        284,
+        43
+      ],
+      "x": 992.57,
+      "y": 664.62
+    },
+    {
+      "id": "264",
+      "status": "Probable",
+      "page": 105,
+      "why": "The second slab from the shrub has several breaks. Shilstone describes a badly broken stone in this position in the row of five. The name on the slab remains unconfirmed.",
+      "photo": [
+        "a030",
+        323,
+        83
+      ],
+      "x": 989.84,
+      "y": 721.17
+    },
+    {
+      "id": "265",
+      "status": "Probable",
+      "page": 105,
+      "why": "Haim Barrow was a merchant who died on 31 October 1789, aged 45. Shilstone places his stone third in a row of five. The slab beside the badly broken stone fits that description, but the name on its border remains unconfirmed.",
+      "photo": [
+        "a030",
+        348,
+        140
+      ],
+      "x": 975.02,
+      "y": 770.31
+    },
+    {
+      "id": "266",
+      "status": "Reconstructed",
+      "page": 108,
+      "why": "Abraham follows Haim Barrow in the row. Shilstone places another pair alongside Abraham and Ester. The pair by the metal steps fits that description.",
+      "photo": [
+        "a030",
+        382,
+        209
+      ],
+      "x": 960.2,
+      "y": 816.72
+    },
+    {
+      "id": "267",
+      "status": "Reconstructed",
+      "page": 108,
+      "why": "The fifth slab ends the row at the gatepost. Shilstone records a break across the centre and a second pair touching this slab and MI 266.",
+      "photo": [
+        "b000",
+        263,
+        104
+      ],
+      "x": 944.6,
+      "y": 865.08
+    },
+    {
+      "id": "268",
+      "status": "Reconstructed",
+      "page": 108,
+      "why": "Shilstone describes two slabs touching MI 266 and 267. This one is beside the steps. An English border inscription would help distinguish Abigail from Moses.",
+      "photo": [
+        "b000",
+        350,
+        133
+      ],
+      "x": 852.56,
+      "y": 798.78
+    },
+    {
+      "id": "269",
+      "status": "Reconstructed",
+      "page": 108,
+      "why": "This slab is beside the steps. Shilstone records the name Rodrigues de Leon below the Hebrew inscription. The order of the two stones is uncertain.",
+      "photo": [
+        "b000",
+        389,
+        119
+      ],
+      "x": 840.86,
+      "y": 845.58
+    },
+    {
+      "id": "270",
+      "status": "Reconstructed",
+      "page": 109,
+      "why": "Shilstone returns to the west wall and proceeds east along five stones. Rebecca begins this proposed row. A carving of a felled tree would help confirm it.",
+      "photo": [
+        "b100",
+        166,
+        76
+      ],
+      "x": 1022.99,
+      "y": 264.48
+    },
+    {
+      "id": "271",
+      "status": "Reconstructed",
+      "page": 109,
+      "why": "Isaac’s inscription gives 10 October 1780. He is second in this group of five, assuming the row begins at MI 270.",
+      "photo": [
+        "b100",
+        194,
+        86
+      ],
+      "x": 1016.36,
+      "y": 306.99
+    },
+    {
+      "id": "272",
+      "status": "Reconstructed",
+      "page": 111,
+      "why": "The pale central slab is a candidate for David. Shilstone describes a falling tree that broke the ledger into nine pieces. A carved castle under a tree would be stronger evidence.",
+      "photo": [
+        "b100",
+        224,
+        102
+      ],
+      "x": 1001.15,
+      "y": 354.18
+    },
+    {
+      "id": "273",
+      "status": "Reconstructed",
+      "page": 112,
+      "why": "Only a fragment of Judith’s inscription was recorded. This number marks the fourth place in the sequence. The surviving surface may belong to another stone.",
+      "photo": [
+        "b100",
+        280,
+        123
+      ],
+      "x": 995.3,
+      "y": 403.71
+    },
+    {
+      "id": "274",
+      "status": "Reconstructed",
+      "page": 112,
+      "why": "This slab faces the open gravel at the end of a row of five. Shilstone describes a missing upper right corner.",
+      "photo": [
+        "b100",
+        341,
+        152
+      ],
+      "x": 980.09,
+      "y": 449.34
+    },
+    {
+      "id": "275",
+      "status": "Reconstructed",
+      "page": 113,
+      "why": "The third row begins with two stones together by the wall. Ester comes first in the text. The pair fits, but the order is tentative.",
+      "photo": [
+        "b100",
+        32,
+        102
+      ],
+      "x": 905.99,
+      "y": 275.4
+    },
+    {
+      "id": "276",
+      "status": "Reconstructed",
+      "page": 113,
+      "why": "Gabriel follows Ester in the pair. Shilstone describes a break at the upper right corner. A close view of that corner could help settle the order.",
+      "photo": [
+        "b100",
+        49,
+        136
+      ],
+      "x": 892.73,
+      "y": 331.95
+    },
+    {
+      "id": "277",
+      "status": "Verified",
+      "page": 114,
+      "why": "The inscription along the border reads “MR JACOB JOSEPH”. A break across the middle and a diagonal fracture match Shilstone’s description of a slab broken into three pieces.",
+      "photo": [
+        "a060",
+        243,
+        160
+      ],
+      "x": 831.687,
+      "y": 518.096
+    },
+    {
+      "id": "278",
+      "status": "Reconstructed",
+      "page": 115,
+      "why": "Shilstone starts another row of five large slabs at the west wall. The group alongside the flowerpot fits. Benjamin’s stone was badly broken and flaking.",
+      "photo": [
+        "b150",
+        330,
+        46
+      ],
+      "x": 787.43,
+      "y": 244.98
+    },
+    {
+      "id": "279",
+      "status": "Reconstructed",
+      "page": 115,
+      "why": "Deborah follows Benjamin. Shilstone describes her stone as well preserved at the time. Its position here follows the order in the book.",
+      "photo": [
+        "b150",
+        338,
+        69
+      ],
+      "x": 792.11,
+      "y": 296.07
+    },
+    {
+      "id": "280",
+      "status": "Reconstructed",
+      "page": 115,
+      "why": "Simon Barrow is third in the row of five beside the flowerpot. Shilstone records a Portuguese inscription along the border and gives Simon’s age as 92.",
+      "photo": [
+        "b150",
+        310,
+        100
+      ],
+      "x": 777.68,
+      "y": 347.55
+    },
+    {
+      "id": "281",
+      "status": "Reconstructed",
+      "page": 117,
+      "why": "Bella follows Simon Barrow in Shilstone’s account. He describes a woman rising from a coffin beneath a tree, with a cherub in each upper corner. These carvings distinguish her memorial from Simon’s.",
+      "photo": [
+        "b150",
+        288,
+        149
+      ],
+      "x": 771.83,
+      "y": 400.2
+    },
+    {
+      "id": "282",
+      "status": "Reconstructed",
+      "page": 115,
+      "why": "Samuel closes the row of five after the two Barrow entries. This is the end nearest the open gravel and Jacob Joseph’s isolated stone.",
+      "photo": [
+        "b150",
+        180,
+        211
+      ],
+      "x": 747.65,
+      "y": 447.0
+    },
+    {
+      "id": "283",
+      "status": "Reconstructed",
+      "page": 119,
+      "why": "The fifth row starts with a pair near the west wall. Eve is first in the text. The small stone at the end of the next slab helps distinguish this pair.",
+      "photo": [
+        "b180",
+        277,
+        129
+      ],
+      "x": 660.68,
+      "y": 365.49
+    },
+    {
+      "id": "284",
+      "status": "Reconstructed",
+      "page": 119,
+      "why": "Simha follows Eve. Shilstone places a child’s stone at the foot of this slab. The small feature beside the pair is a useful clue.",
+      "photo": [
+        "b180",
+        195,
+        153
+      ],
+      "x": 649.37,
+      "y": 415.41
+    },
+    {
+      "id": "285",
+      "status": "Unidentified",
+      "page": 120,
+      "why": "Shilstone describes a child’s stone at the foot of MI 284 with only a few letters visible. This small feature may be that stone. Its edges and the child’s identity remain uncertain.",
+      "photo": [
+        "b180",
+        121,
+        116
+      ],
+      "x": 571.37,
+      "y": 400.98
+    },
+    {
+      "id": "286",
+      "status": "Reconstructed",
+      "page": 120,
+      "why": "Shilstone records two ledgers close together after the child’s stone. Ester starts the pair. The adjacent slabs towards the tree are a possible fit.",
+      "photo": [
+        "b220",
+        328,
+        144
+      ],
+      "x": 581.25,
+      "y": 460.75
+    },
+    {
+      "id": "287",
+      "status": "Reconstructed",
+      "page": 120,
+      "why": "Emanuel is second in the close pair. Shilstone places another pair to his south. This reading assumes the far wall corresponds to his western boundary.",
+      "photo": [
+        "b220",
+        240,
+        152
+      ],
+      "x": 585.849,
+      "y": 511.124
+    },
+    {
+      "id": "288",
+      "status": "Reconstructed",
+      "page": 121,
+      "why": "Rachel starts a pair described as south of MI 287. The two ledgers to the left fit this reading of the plan. The compass orientation has yet to be verified.",
+      "photo": [
+        "b220",
+        353,
+        90
+      ],
+      "x": 459.44,
+      "y": 379.53
+    },
+    {
+      "id": "289",
+      "status": "Reconstructed",
+      "page": 121,
+      "why": "Daniel is second in the pair described south of MI 287. The order of these two stones remains uncertain.",
+      "photo": [
+        "b220",
+        298,
+        88
+      ],
+      "x": 453.59,
+      "y": 428.28
+    },
+    {
+      "id": "290",
+      "status": "Reconstructed",
+      "page": 122,
+      "why": "Shilstone describes cherubs in the upper corners of Matthias’s stone and places it east of the preceding pair. The isolated slab towards the building fits that description.",
+      "photo": [
+        "b220",
+        129,
+        100
+      ],
+      "x": 467.24,
+      "y": 564.78
+    },
+    {
+      "id": "291",
+      "status": "Reconstructed",
+      "page": 123,
+      "why": "Moses starts a pair near the historical warehouse wall. The two stones beside the steps are a possible match. The warehouse line is uncertain.",
+      "photo": [
+        "a150",
+        284,
+        146
+      ],
+      "x": 512.454,
+      "y": 801.402
+    },
+    {
+      "id": "292",
+      "status": "Reconstructed",
+      "page": 123,
+      "why": "Sarah follows Moses in the pair near the warehouse. The order here assumes the row ran towards the present building.",
+      "photo": [
+        "a150",
+        219,
+        152
+      ],
+      "x": 515.708,
+      "y": 852.549
+    },
+    {
+      "id": "293",
+      "status": "Reconstructed",
+      "page": 125,
+      "why": "Shilstone identifies three people buried beside the outer wall as victims of the hurricane of 10 October 1780. Moses appears first in his account. The order of the stones is uncertain.",
+      "photo": [
+        "b220",
+        333,
+        56
+      ],
+      "x": 311.24,
+      "y": 326.49
+    },
+    {
+      "id": "294",
+      "status": "Reconstructed",
+      "page": 125,
+      "why": "Ephraim comes second among the three hurricane victims. All three entries give 10 October 1780. A name would distinguish them more reliably than the date.",
+      "photo": [
+        "b220",
+        259,
+        56
+      ],
+      "x": 278.53,
+      "y": 410.181
+    },
+    {
+      "id": "295",
+      "status": "Reconstructed",
+      "page": 125,
+      "why": "Ester was 13 when she died in the hurricane of 10 October 1780. Hers is the last of the three entries grouped beside the outer wall.",
+      "photo": [
+        "b220",
+        191,
+        58
+      ],
+      "x": 277.866,
+      "y": 493.676
+    },
+    {
+      "id": "296",
+      "status": "Unidentified",
+      "page": 126,
+      "why": "The first of two ledgers near the warehouse had no visible inscription when Shilstone examined it. There are several possible pairs along this edge.",
+      "photo": [
+        "a150",
+        249,
+        65
+      ],
+      "x": 318.739,
+      "y": 778.141
+    },
+    {
+      "id": "297",
+      "status": "Reconstructed",
+      "page": 126,
+      "why": "David follows a ledger with no visible inscription. This pairing is provisional because several nearby slabs fit the short description.",
+      "photo": [
+        "a150",
+        200,
+        62
+      ],
+      "x": 292.294,
+      "y": 828.529
+    },
+    {
+      "id": "298",
+      "status": "Reconstructed",
+      "page": 127,
+      "why": "Shilstone describes a stone with the top missing. He gives no precise location, so the position at this end of the group is tentative.",
+      "photo": [
+        "a150",
+        143,
+        55
+      ],
+      "x": 283.318,
+      "y": 889.724
+    },
+    {
+      "id": "299",
+      "status": "Reconstructed",
+      "page": 127,
+      "why": "This white marble ledger was found while digging wall foundations in the driveway near a new entrance. Shilstone gives a discovery site. Its present location is unknown."
+    },
+    {
+      "id": "corner",
+      "status": "Unidentified",
+      "page": 0,
+      "why": "An extra feature is visible in the crowded row along the right wall. Its shape does not establish that it is the corner fragment described under MI 262.",
+      "name": "Feature along the right wall",
+      "photo": [
+        "b060",
+        206,
+        104
+      ],
+      "x": 1109.18,
+      "y": 435.69
+    },
+    {
+      "id": "building",
+      "status": "Unidentified",
+      "page": 0,
+      "why": "A further feature at the end of the group beside the building has no clear match in Shilstone’s catalogue.",
+      "name": "Feature by the building",
+      "photo": [
+        "a150",
+        297,
+        67
+      ],
+      "x": 318.651,
+      "y": 721.378
+    }
+  ]
+}

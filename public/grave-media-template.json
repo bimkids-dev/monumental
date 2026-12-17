@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "plots": {},
+  "records": {},
+  "_example": {
+    "records": {
+      "MI-149": {
+        "photos": [
+          {
+            "src": "graves/MI-149-01.jpg",
+            "alt": "Describe the grave photograph",
+            "caption": "Photo caption",
+            "credit": "Photographer"
+          }
+        ],
+        "epitaph": {
+          "text": "Insert a transcription checked against the photograph.",
+          "language": "Portuguese / Hebrew / English",
+          "transcribedBy": "Name",
+          "date": "YYYY-MM-DD",
+          "notes": "Any uncertain readings."
+        }
+      }
+    }
+  }
+}
